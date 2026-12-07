@@ -20,18 +20,18 @@ Each entry:
 Parts written in qbed for the kit: `<file>` — what it does, its API, its tests.
 
 - `src/kit_candidates/jsonrpc.c3` — incremental `Content-Length` framing decoder (`FrameReader.init`/`feed`/`next_frame`/`free`), message encoder (`frame_message`), and JSON string escaping (`append_json_string`); takes no qbed types; tests in `test/jsonrpc_test.c3` (5 tests).
-- `src/kit_candidates/lsp_client.c3` — generic Language Server Protocol client over stdio (`LspClient`, `start`, `stop`, `poll`, `did_open`/`did_change`/`did_save`/`did_close`, `request_completion`/`request_definition`/`request_hover`, `path_to_uri`/`uri_to_path`, `utf16_col_to_byte`/`byte_to_utf16_col`, and JSON-RPC builders/decoders for diagnostics, completion, definition and hover); takes no qbed types; tests in `test/lsp_client_test.c3` (4 tests, including live `ccu-lsp`).
+- `src/kit_candidates/lsp_client.c3` — generic Language Server Protocol client over stdio (`LspClient`, `start`, `stop`, `read_next_frame`, `process_frame`, `did_open`/`did_change`/`did_save`/`did_close`, `request_completion`/`request_definition`/`request_hover`, `path_to_uri`/`uri_to_path`, `utf16_col_to_byte`/`byte_to_utf16_col`, and JSON-RPC builders/decoders for diagnostics, completion, definition and hover); takes no qbed types; tests in `test/lsp_client_test.c3` (4 tests, including live `ccu-lsp`).
 
 ## Open
 
-### No child process or pipe watcher in App (REQ-APP-003)
+### App.free joins background tasks before freeing entities
 
 - Step: 5
-- Tried: Running a long-lived `ccu-lsp` language server over stdin/stdout pipes and waking qbui's `App.run()` loop immediately whenever JSON-RPC notifications or responses arrive.
-- Got: `App` (`qbui_core` `src/task.c3` and `src/app.c3`) only provides one-shot `Handle.spawn` background tasks (and `App.free` joins all running tasks before freeing entities, so a task blocking on a long-lived pipe deadlocks shutdown). `Platform.wake()` is only invoked inside `App.finish_task`, with no public child-process abstraction, pipe/fd watcher, or thread-safe streaming wake/channel API.
-- Expected: Cross-platform child process + stdio pipe support integrated with `App`'s event loop (REQ-APP-003), delivering pipe chunks or exit notifications to an entity without polling timers.
-- Smallest code: `qbui_core` `src/task.c3:55-62` and `src/app.c3:181-182`; `src/kit_candidates/lsp_client.c3:452` (`process::spawn` + reader threads) and `src/lsp_session.c3:415` (40 ms `send_every` polling timer).
-- Workaround in qbed: `shortcut:` in `src/kit_candidates/lsp_client.c3:452` and `src/lsp_session.c3:415` — spawns `ccu-lsp` via `std::os::process`, reads stdout/stderr on background threads with `LibcAllocator`, and drains the inbox via a 40 ms `WorkspaceMsg.POLL_LSP` timer (`cx.skip_render()` when empty).
+- Tried: Reading `Content-Length` framed LSP messages from `ccu-lsp`'s captured stdout pipe (`std::os::process`) with qbui's `Handle.spawn` (one worker task reading one frame at a time and returning it to `Workspace.update`, which handles it and spawns the next read), and shutting down `ccu-lsp` in `Workspace.free()`.
+- Got: `App.free` (`qbui_core` `src/app.c3:181-182`) calls `self.end_tasks()` (joining all running `Handle.spawn` threads) *before* calling `self.entities.free()` (which invokes `Workspace.free()`). When a `Handle.spawn` task is blocked in `Process.read_stdout` waiting for the next LSP message, `app.free()` deadlocks in `task.thread.join()` because the child process is never closed until `Workspace.free()` runs.
+- Expected: Either a pre-shutdown hook / cancellation signal before `App.end_tasks()` joins tasks, or letting entities stop external resources (such as child processes or sockets) before waiting on their tasks to finish.
+- Smallest code: `qbui_core` `src/app.c3:181-182` (`self.end_tasks(); self.entities.free();`), `src/main.c3:103` (`w.stop_lsp()` after `app.run()`), and `test/lsp_workspace_test.c3:132` (`defer ws.get(&app)!!.stop_lsp();`).
+- Workaround in qbed: `shortcut:` in `src/main.c3:103` and `test/lsp_workspace_test.c3:132` — stops `ccu-lsp` explicitly right after `app.run()` (and before `app.free()` in tests, as well as before `cx.close_window()` in `Workspace.request_close`), so the child closes stdout and unblocks the in-flight `Handle.spawn` reader task before `App.end_tasks()` joins it.
 
 ### kit::Editor has no gutter markers
 
@@ -39,8 +39,8 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 - Tried: Showing per-line LSP error/warning/info/hint diagnostic icons with tooltips in `kit::Editor`'s line-number gutter.
 - Got: `Editor.render` (`qbui_kit` `src/editor.c3:838-846`) renders only the right-aligned line number in a fixed `gutter`-wide box with `self.look.muted`, offering no gutter decoration callback, marker slot, or per-line click/hover hook.
 - Expected: A gutter marker/decoration hook on `kit::Editor` (e.g. a per-row callback or line-marker table with severity color/icon and tooltip/click handler) drawn alongside line numbers inside the editor's own scroll list.
-- Smallest code: `qbui_kit` `src/editor.c3:838-846` and `src/lsp_session.c3:890` (`render_diagnostic_gutter`).
-- Workaround in qbed: `shortcut:` in `src/lsp_session.c3:890` — renders an external 18 px clipped `render_diagnostic_gutter` column beside `cx.view(active.editor)`, positioning each visible line's Lucide icon + `kit::@tooltip` from `ed.text_top + ed.rows.top(row) - ed.scroll.y`.
+- Smallest code: `qbui_kit` `src/editor.c3:838-846` and `src/lsp_session.c3:911` (`render_diagnostic_gutter`).
+- Workaround in qbed: `shortcut:` in `src/lsp_session.c3:911` — renders an external 18 px clipped `render_diagnostic_gutter` column beside `cx.view(active.editor)`, positioning each visible line's Lucide icon + `kit::@tooltip` from `ed.text_top + ed.rows.top(row) - ed.scroll.y`.
 
 ### TextRun lacks underline_color and wavy underline style
 
@@ -48,8 +48,8 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 - Tried: Drawing red/amber diagnostic underlines under erroneous C3 tokens while keeping tree-sitter syntax foreground colors intact.
 - Got: `qbui::TextRun` (`qbui_core` `src/text.c3:223-228, 484-487`) only has `bool underline`, which draws a straight line in `run.color` (the token's foreground color), with no separate `Color underline_color` and no wavy/squiggly underline style.
 - Expected: An independent `Color underline_color` (defaulting to `run.color` when zero) and optional underline style (straight / wavy) on `TextRun`.
-- Smallest code: `qbui_core` `src/text.c3:223-228, 484-487` and `src/lsp_session.c3:1087` (`overlay_diagnostic_runs`).
-- Workaround in qbed: `shortcut:` in `src/lsp_session.c3:1087` — splits syntax `TextRun`s over diagnostic byte ranges, setting `run.underline = true` and a severity-tinted `run.background` so errors remain clearly marked without overwriting syntax foreground colors.
+- Smallest code: `qbui_core` `src/text.c3:223-228, 484-487` and `src/lsp_session.c3:1108` (`overlay_diagnostic_runs`).
+- Workaround in qbed: `shortcut:` in `src/lsp_session.c3:1108` — splits syntax `TextRun`s over diagnostic byte ranges, setting `run.underline = true` and a severity-tinted `run.background` so errors remain clearly marked without overwriting syntax foreground colors.
 
 ### kit::Editor completion has no external provider API
 
@@ -57,8 +57,8 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 - Tried: Populating `kit::Editor`'s completion popup from async LSP `textDocument/completion` responses (with item kind, detail signature, `insertText`, and `textEdit` ranges) triggered by `Ctrl+Space` or `.` / `:`.
 - Got: `Editor.matches` (`qbui_kit` `src/editor.c3:98-103` and `src/completion.c3:16-71`) is a `List{String}` populated solely by synchronous local word scanning in `Editor.complete()`, and `Editor.accept()` slices `self.matches[index][caret - start..]` assuming every completion starts with the exact word before the caret. There is no async completion provider hook, no structured completion item type (`label`, `detail`, `kind`, `insert_text`/`text_edit`), and no public API to open/close or supply completion items.
 - Expected: A structured completion item API on `kit::Editor` (supporting external/async providers, trigger characters, item metadata, and range replacement) so the editor handles keyboard navigation and popup anchoring natively.
-- Smallest code: `qbui_kit` `src/editor.c3:98-103`, `src/completion.c3:16-71`, and `src/lsp_session.c3:450, 825, 960`.
-- Workaround in qbed: `shortcut:` in `src/lsp_session.c3:450, 825, 960` — disables `complete_words` and removes `COMPLETE` from C3 editors' `keymap`, temporarily strips `UP`/`DOWN`/`NEWLINE`/`TAB` from `ed.keymap` while the LSP popup is open so they propagate to `Workspace`, and renders a custom `cx.@popup` anchored at the computed caret position.
+- Smallest code: `qbui_kit` `src/editor.c3:98-103`, `src/completion.c3:16-71`, and `src/lsp_session.c3:475, 846, 981`.
+- Workaround in qbed: `shortcut:` in `src/lsp_session.c3:475, 846, 981` — disables `complete_words` and removes `COMPLETE` from C3 editors' `keymap`, temporarily strips `UP`/`DOWN`/`NEWLINE`/`TAB` from `ed.keymap` while the LSP popup is open so they propagate to `Workspace`, and renders a custom `cx.@popup` anchored at the computed caret position.
 
 ### kit::Editor has no pointer-hover or hover popup API
 
@@ -66,8 +66,8 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 - Tried: Triggering LSP `textDocument/hover` when resting the pointer over a symbol (and Cmd/Ctrl+clicking a symbol for Go to Definition) and showing a hover card anchored at the symbol.
 - Got: `Editor.render` (`qbui_kit` `src/editor.c3:828-830`) attaches `on_pointer_down` and `on_pointer_move` (`Editor.drag`) directly to its `@list`, so ancestor elements never receive pointer moves over the editor (`qbui_core` `src/input.c3:189`). Furthermore `offset_at_point`, `line_layout`, and `reveal_primary` are `@private` in `qbui::kit`, and `Editor` exposes no pointer-hover callback, modifier-click callback, or hover popup hook.
 - Expected: Public `Editor` helpers/callbacks for pointer hover (with byte offset / line+column after a dwell delay), modifier-click navigation, caret reveal (`reveal_primary`), and anchored hover popups.
-- Smallest code: `qbui_kit` `src/editor.c3:669-761, 828-830` and `src/lsp_session.c3:1025` (`render_lsp_hover_popup`).
-- Workaround in qbed: `shortcut:` in `src/lsp_session.c3:1025` — triggers LSP hover via keyboard (`primary+k`), menu bar, command palette, or editor context menu (and Go to Definition via `F12`, menu, palette, or context menu), computing the caret anchor from `Editor`'s public `text_left`/`text_top`/`rows`/`scroll` fields and rendering a scrollable `cx.@popup`.
+- Smallest code: `qbui_kit` `src/editor.c3:669-761, 828-830` and `src/lsp_session.c3:1046` (`render_lsp_hover_popup`).
+- Workaround in qbed: `shortcut:` in `src/lsp_session.c3:1046` — triggers LSP hover via keyboard (`primary+k`), menu bar, command palette, or editor context menu (and Go to Definition via `F12`, menu, palette, or context menu), computing the caret anchor from `Editor`'s public `text_left`/`text_top`/`rows`/`scroll` fields and rendering a scrollable `cx.@popup`.
 
 ## Fixed
 
