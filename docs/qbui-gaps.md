@@ -24,6 +24,15 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 
 ## Open
 
+### kit::Dock panels cannot be hidden or collapsed
+
+- Step: 6
+- Tried: Keeping qbed's keyboard panel toggles (`Cmd/Ctrl+B` for the Files sidebar and `Cmd/Ctrl+J` for the bottom Problems/Output panel) hiding/collapsing a panel completely the way `kit::Split.collapsed` did.
+- Got: `kit::Dock` (`qbui_kit` `src/headless/dock.c3`) has no hidden or collapsed state on panels or groups (`DockPanel` only tracks `id`, `title`, `group` and `order`), and `Dock.load` re-inserts any registered panel missing from the JSON layout into the first group. Every registered panel always appears as a tab in some group's tab strip.
+- Expected: Hide/collapse support on `kit::Dock` panels or groups (persisted in `Dock.save` / `Dock.load`) so keyboard toggles and hide buttons can close a panel and restore it to its previous split/group.
+- Smallest code: `qbui_kit` `src/headless/dock.c3:27-32, 497-503` and `src/dock_layout.c3` (`dock_toggle_files`, `dock_toggle_bottom`).
+- Workaround in qbed: `shortcut:` comments in `src/dock_layout.c3` (`dock_toggle_files` and `dock_toggle_bottom` park panels into the Editor group via `dock.move(..., MIDDLE)` while keeping Editor shown, and split them back out on the next toggle).
+
 ## Fixed
 
 ### App.free joins background tasks before freeing entities
