@@ -23,8 +23,19 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 - `src/kit_candidates/tab_strip.c3` — horizontally-scrollable strip of closeable tabs built on `kit::headless::@tab` with modified marks, optional detail hints, close buttons, middle-click close, and an optional add button (`TabItem`, `TabStripLook`, `@tab_strip`); tests in `test/tab_strip_test.c3`.
 - `src/kit_candidates/title_bar.c3` — draggable custom window title bar matching the tab strip height, with macOS `TRANSPARENT` traffic-light placement and Linux/Windows `NONE` minimize/maximize/close buttons (`TitleBarOptions`, `platform_titlebar`, `platform_traffic_lights`, `platform_title_bar_options`, `title_bar`); tests in `test/title_bar_test.c3`.
 - `src/kit_candidates/confirm_dialog.c3` — modal confirmation prompt built on `kit::@dialog` with title, body message, optional left-aligned destructive action, and cancel/confirm buttons (`ConfirmDialogOptions`, `confirm_dialog`); tests in `test/confirm_dialog_test.c3`.
+- `src/kit_candidates/fuzzy.c3` — case-insensitive subsequence fuzzy matcher and ranker with affine-gap scoring, path/word/camelCase boundary bonuses, basename preference, and match byte offsets (`FuzzyMatch`, `FuzzyRank`, `fuzzy_match`, `fuzzy_rank`); tests in `test/fuzzy_test.c3`.
+- `src/kit_candidates/command_palette.c3` — modal fuzzy command palette / quick picker built on `kit::TextField`, `headless::@modal`, `cx.@uniform_list`, and `qbui::Lucide.SEARCH`, with keyboard navigation (`Up`/`Down`/`Ctrl+P`/`Ctrl+N`/`PageUp`/`PageDown`/`Enter`/`Escape`), matched-character accent highlighting, disabled rows, backdrop click dismiss, and platform shortcut formatting (`PaletteItem`, `CommandPaletteLook`, `CommandPalette`, `command_palette`, `on_palette_dismiss`, `format_chord`); tests in `test/command_palette_test.c3`.
 
 ## Open
+
+### Menu bar intercepts chords before focused elements and swallows disabled items
+
+- Step: 3
+- Tried: Pressing standard editing shortcuts (`primary+a`, `primary+c`, `primary+x`, `primary+v`, `primary+z`) inside a focused `kit::TextField` inside the modal `CommandPalette` while the application menu bar defines `Edit -> Select All`, `Copy`, `Cut`, `Paste`, `Undo`, `Redo` with those chords.
+- Got: `App.key` (`qbui_core` `src/input.c3:534`) runs `menu_key` before element key handlers (contrary to `docs/reference/elements.md:153`, which says the App runs a menu item when no element took the key), and `menu_key` (`qbui_core` `src/menu.c3:136-147`) returns `true` for every matching chord even when `item.disabled` is `true`. As a result, disabling `Edit` menu items while a modal is open swallows `primary+a/c/x/v/z` before `TextField` can handle them, and leaving them enabled dispatches them to the menu handler (targeting the background `Editor`) instead of the focused `TextField`.
+- Expected: Key events should be offered to the focused element (especially inside a `PopupSide.COVER` modal) before falling through to `menu_key`, or disabled menu items should not consume the key event.
+- Smallest code: `qbui_core` `src/input.c3:533-534` and `src/menu.c3:136-147`; `src/workspace.c3` (`Workspace.edit` / `forward_edit_to_palette_input`).
+- Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (`Workspace.edit`); `Edit` menu items remain enabled while the command palette is open and `Workspace.edit` forwards `UNDO`/`REDO`/`CUT`/`COPY`/`PASTE`/`SELECT_ALL` to `palette.input`.
 
 ## Fixed
 
