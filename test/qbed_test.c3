@@ -639,3 +639,217 @@ fn void workspace_title_bar_shows_folder_and_file_and_open_folder_loads_sidebar(
 		test::@check(bar_ws != null && bar_ws.rect.y < kit_candidates::TITLE_BAR_HEIGHT);
 	};
 }
+
+fn void command_palette_lists_every_menu_command_with_its_shortcut() {
+	App app;
+	defer app.free();
+	WorkspaceHandle ws = @open_workspace(&app, path: "src/main.c3", text: "hello");
+
+	sz menu_commands = app.menus.bar_entries.len();
+	test::@check(menu_commands > 0);
+
+	// Cmd/Ctrl+Shift+P opens the command palette listing every menu command and its shortcut
+	press_primary(&app, 'p', shift: true);
+	kit_candidates::CommandPalette* pal = ws.get(&app)!!.palette.get(&app)!!;
+	test::@check(pal.open);
+	test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.COMMANDS);
+	test::eq(pal.items.len(), menu_commands);
+	foreach (i, entry : app.menus.bar_entries) {
+		test::eq(pal.items[i].shortcut, entry.item.keys);
+	}
+
+	// typing in the palette filters commands and does not leak into the editor behind it
+	type_text(&app, "sidebar");
+	test::eq(pal.filtered.len(), 1);
+	@pool() {
+		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "hello");
+	};
+
+	// pressing Cmd/Ctrl+Shift+P again toggles the command palette closed and restores editor focus
+	press_primary(&app, 'p', shift: true);
+	test::@check(!ws.get(&app)!!.palette.get(&app)!!.open);
+	test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.NONE);
+	type_text(&app, "!");
+	@pool() {
+		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "!hello");
+	};
+}
+
+fn void workspace_commands_can_be_run_from_the_command_palette() {
+	App app;
+	defer app.free();
+	@pool() {
+		path::Path dir = path::temp_directory(tmem)!!;
+		path::Path tmp = dir.tappend("qbed_step3_palette_save.txt")!!;
+		String file_path = tmp;
+		file::save(file_path, "alpha")!!;
+		defer (void)file::delete(file_path);
+
+		WorkspaceHandle ws = @open_workspace(&app, path: file_path, text: "alpha");
+
+		// View: Toggle Sidebar
+		test::@check(ws.get(&app)!!.sidebar.get(&app)!!.collapsed);
+		press_primary(&app, 'p', shift: true);
+		type_text(&app, "toggle sidebar");
+		press(&app, ENTER);
+		test::@check(!ws.get(&app)!!.sidebar.get(&app)!!.collapsed);
+
+		// View: Toggle Wrap Lines
+		test::@check(ws.get(&app)!!.wrap);
+		press_primary(&app, 'p', shift: true);
+		type_text(&app, "wrap lines");
+		press(&app, ENTER);
+		test::@check(!ws.get(&app)!!.wrap);
+
+		// View: Light Theme -> Dark Theme -> Follow System Theme
+		press_primary(&app, 'p', shift: true);
+		type_text(&app, "light theme");
+		press(&app, ENTER);
+		test::@check(!app.theme_to.dark);
+		test::@check(!ws.get(&app)!!.follows_system_theme);
+
+		press_primary(&app, 'p', shift: true);
+		type_text(&app, "dark theme");
+		press(&app, ENTER);
+		test::@check(app.theme_to.dark);
+
+		press_primary(&app, 'p', shift: true);
+		type_text(&app, "follow system");
+		press(&app, ENTER);
+		test::@check(ws.get(&app)!!.follows_system_theme);
+
+		// Edit commands run on the active editor after confirming in the palette
+		type_text(&app, "beta ");
+		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "beta alpha");
+		press_primary(&app, 'p', shift: true);
+		type_text(&app, "edit undo");
+		press(&app, ENTER);
+		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "alpha");
+
+		press_primary(&app, 'p', shift: true);
+		type_text(&app, "edit redo");
+		press(&app, ENTER);
+		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "beta alpha");
+
+		press_primary(&app, 'p', shift: true);
+		type_text(&app, "select all");
+		press(&app, ENTER);
+		press_primary(&app, 'p', shift: true);
+		type_text(&app, "edit copy");
+		press(&app, ENTER);
+		press_primary(&app, 'p', shift: true);
+		type_text(&app, "edit cut");
+		press(&app, ENTER);
+		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "");
+		press_primary(&app, 'p', shift: true);
+		type_text(&app, "edit paste");
+		press(&app, ENTER);
+		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "beta alpha");
+
+		// File: Save writes to disk
+		press_primary(&app, 'p', shift: true);
+		type_text(&app, "file save");
+		press(&app, ENTER);
+		test::@check(!ws.get(&app)!!.active_editor().get(&app)!!.modified());
+		test::eq((String)file::load_temp(file_path)!!, "beta alpha");
+
+		// File: Quick Open File switches directly into file search mode
+		press_primary(&app, 'p', shift: true);
+		type_text(&app, "quick open");
+		press(&app, ENTER);
+		test::@check(ws.get(&app)!!.palette.get(&app)!!.open);
+		test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.FILES);
+		press(&app, ESCAPE);
+
+		// File: New File and File: Close Tab
+		press_primary(&app, 'p', shift: true);
+		type_text(&app, "new file");
+		press(&app, ENTER);
+		test::eq(ws.get(&app)!!.tabs.len(), 2);
+
+		press_primary(&app, 'p', shift: true);
+		type_text(&app, "close tab");
+		press(&app, ENTER);
+		test::eq(ws.get(&app)!!.tabs.len(), 1);
+
+		// File: Close Window
+		press_primary(&app, 'p', shift: true);
+		type_text(&app, "close window");
+		press(&app, ENTER);
+		test::@check(app.window.close_asked);
+	};
+}
+
+fn void file_search_walks_workspace_skips_git_and_build_and_opens_fuzzy_match() {
+	@pool() {
+		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step3_file_search")!!;
+		if (path::exists(root)) (void)path::rmtree(root);
+		path::mkdir(root.tappend(".git")!!, recursive: true)!!;
+		path::mkdir(root.tappend("build")!!, recursive: true)!!;
+		path::mkdir(root.tappend("src")!!, recursive: true)!!;
+		path::mkdir(root.tappend("docs")!!, recursive: true)!!;
+		defer (void)path::rmtree(root);
+
+		file::save(root.tappend(".git", "HEAD")!!, "ref: refs/heads/main\n")!!;
+		file::save(root.tappend("build", "artifact.o")!!, "obj")!!;
+		file::save(root.tappend("src", "main.c3")!!, "module main;\n")!!;
+		file::save(root.tappend("src", "workspace.c3")!!, "module ws;\n")!!;
+		file::save(root.tappend("docs", "roadmap.md")!!, "# Roadmap\n")!!;
+
+		App app;
+		defer app.free();
+		WorkspaceHandle ws = @open_workspace(&app, root_dir: root);
+
+		// Cmd/Ctrl+P walks workspace files, skipping .git and build
+		press_primary(&app, 'p');
+		test::@check(ws.get(&app)!!.palette.get(&app)!!.open);
+		test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.FILES);
+		test::eq(ws.get(&app)!!.palette_files.len(), 3);
+		test::eq(ws.get(&app)!!.palette_files[0].rel_path, "docs/roadmap.md");
+		test::eq(ws.get(&app)!!.palette_files[1].rel_path, "src/main.c3");
+		test::eq(ws.get(&app)!!.palette_files[2].rel_path, "src/workspace.c3");
+
+		// Fuzzy match "ws" opens src/workspace.c3
+		type_text(&app, "ws");
+		press(&app, ENTER);
+		test::@check(!ws.get(&app)!!.palette.get(&app)!!.open);
+		test::eq(qbed::file_name(ws.get(&app)!!.active_path()), "workspace.c3");
+		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "module ws;\n");
+
+		// Fuzzy match "rdmp" opens docs/roadmap.md in a second tab
+		press_primary(&app, 'p');
+		type_text(&app, "rdmp");
+		press(&app, ENTER);
+		test::eq(ws.get(&app)!!.tabs.len(), 2);
+		test::eq(qbed::file_name(ws.get(&app)!!.active_path()), "roadmap.md");
+	};
+}
+
+fn void palette_supports_mode_switching_and_select_all_inside_search_input() {
+	App app;
+	defer app.free();
+	WorkspaceHandle ws = @open_workspace(&app, path: "notes.txt", text: "keep me");
+
+	// Open command palette, type wrong query, press primary+a to replace query without touching the editor
+	press_primary(&app, 'p', shift: true);
+	type_text(&app, "wrong");
+	press_primary(&app, 'a');
+	type_text(&app, "wrap");
+	test::eq(ws.get(&app)!!.palette.get(&app)!!.input.get(&app)!!.text(), "wrap");
+	@pool() {
+		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "keep me");
+	};
+
+	// Press primary+p while command palette is open to switch straight into file search
+	press_primary(&app, 'p');
+	test::@check(ws.get(&app)!!.palette.get(&app)!!.open);
+	test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.FILES);
+
+	// Escape dismisses and returns focus to the editor
+	press(&app, ESCAPE);
+	test::@check(!ws.get(&app)!!.palette.get(&app)!!.open);
+	type_text(&app, "!");
+	@pool() {
+		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "!keep me");
+	};
+}

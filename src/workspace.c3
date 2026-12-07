@@ -16,6 +16,13 @@ enum PendingAction {
 	CLOSE_WINDOW, // close the window after saving or discarding every modified tab
 }
 
+<* Which quick-picker mode the workspace's CommandPalette is currently showing. *>
+enum PaletteMode {
+	NONE,
+	COMMANDS, // Cmd/Ctrl+Shift+P: all workspace commands
+	FILES, // Cmd/Ctrl+P: fuzzy search over workspace files
+}
+
 <* One-based line and character column of a caret in the editor. *>
 struct CaretPosition {
 	sz line;
@@ -39,6 +46,10 @@ struct Workspace {
 	entity::Handle{kit::MenuBar} bar;
 	entity::Handle{kit::Split} sidebar;
 	entity::Handle{kit_candidates::FileTree} tree;
+	entity::Handle{kit_candidates::CommandPalette} palette;
+	PaletteMode palette_mode;
+	List{CommandId} palette_commands; // parallels items shown in COMMANDS mode
+	List{WorkspaceFile} palette_files; // parallels items shown in FILES mode
 	Scroll tab_scroll; // horizontal scroll for the tab strip
 	String root_dir; // heap path of the open workspace folder; empty when none
 	String status; // heap transient message for the status bar; empty when none
@@ -74,9 +85,12 @@ fn entity::Handle{Workspace} create_workspace(
 		.bar = entity::create(app, kit::menu_bar()),
 		.sidebar = entity::create(app, split),
 		.tree = entity::create(app, ft),
+		.palette = entity::create(app, kit_candidates::command_palette(app)),
 		.follows_system_theme = true,
 	};
 	ws.tabs.init(mem);
+	ws.palette_commands.init(mem);
+	ws.palette_files.init(mem);
 	if (root_dir.len) replace_string(&ws.root_dir, root_dir);
 	if (path.len || text.len || !root_dir.len) {
 		ws.tabs.push(make_tab(&ws, app, path, text));
@@ -91,6 +105,9 @@ fn void Workspace.free(&self) {
 		if (tab.path.ptr) tab.path.free(mem);
 	}
 	self.tabs.free();
+	self.palette_commands.free();
+	free_workspace_files(&self.palette_files);
+	self.palette_files.free();
 	if (self.root_dir.ptr) self.root_dir.free(mem);
 	if (self.status.ptr) self.status.free(mem);
 }
@@ -346,6 +363,7 @@ fn void Workspace.close_active_tab(&self, Cx* cx) {
 
 <* Close the window, or ask first if any open tab has unsaved changes. *>
 fn void Workspace.request_close(&self, Cx* cx) {
+	if (self.palette_open(cx)) close_palette(self, cx);
 	sz dirty = first_modified_tab(self, cx);
 	if (dirty >= 0) {
 		self.active = dirty;
@@ -408,10 +426,137 @@ fn void Workspace.cancel_pending(&self, Cx* cx) {
 
 <* Forward an editor editing action from a menu item to the active code editor. *>
 fn void Workspace.edit(&self, Cx* cx, kit::EditorAction action) {
-	if (self.pending != NONE || self.active < 0) return;
+	if (self.pending != NONE) return;
+	// shortcut: qbui gap Menu bar intercepts chords before focused elements and swallows disabled items, remove when qbui has it
+	if (self.palette_open(cx)) {
+		forward_edit_to_palette_input(self, cx, action);
+		return;
+	}
+	if (self.active < 0) return;
 	self.tabs[self.active].editor.@change(cx ; kit::Editor* e) {
 		e.act(cx, action);
 	};
+}
+
+<* Whether the workspace's command palette or file search modal is currently open. *>
+fn bool Workspace.palette_open(&self, Cx* cx) => self.palette.get(cx)!!.open;
+
+<* Toggle the sidebar panel open or collapsed. *>
+fn void Workspace.toggle_sidebar(&self, Cx* cx) {
+	if (self.pending != NONE) return;
+	self.sidebar.@change(cx ; kit::Split* s) {
+		s.collapsed = !s.collapsed;
+	};
+}
+
+<* Open the command palette listing every workspace command with its shortcut, or close it if already showing. *>
+fn void Workspace.open_command_palette(&self, Cx* cx) {
+	if (self.pending != NONE) return;
+	if (self.palette_open(cx) && self.palette_mode == COMMANDS) {
+		close_palette(self, cx);
+		restore_editor_focus(self, cx);
+		return;
+	}
+	self.palette_commands.clear();
+	@pool() {
+		kit_candidates::PaletteItem[] items = mem::temp_array(kit_candidates::PaletteItem, WORKSPACE_COMMANDS.len);
+		bool has_tab = self.active >= 0;
+		foreach (i, spec : WORKSPACE_COMMANDS) {
+			self.palette_commands.push(spec.id);
+			items[i] = {
+				.label = spec.palette_label,
+				.shortcut = spec.keys,
+				.disabled = spec.needs_tab && !has_tab,
+			};
+		}
+		self.palette_mode = COMMANDS;
+		self.palette.@change(cx ; kit_candidates::CommandPalette* pal) {
+			pal.open_items(cx, items, placeholder: "Run a command…", empty_message: "No matching commands");
+		};
+	};
+}
+
+<* Open fuzzy file search over the workspace root folder (or open files when no folder is open), or toggle closed. *>
+fn void Workspace.open_file_search(&self, Cx* cx) {
+	if (self.pending != NONE) return;
+	if (self.palette_open(cx) && self.palette_mode == FILES) {
+		close_palette(self, cx);
+		restore_editor_focus(self, cx);
+		return;
+	}
+	if (self.root_dir.len) {
+		collect_workspace_files(self.root_dir, &self.palette_files);
+	} else {
+		free_workspace_files(&self.palette_files);
+		foreach (&tab : self.tabs) {
+			if (!tab.path.len) continue;
+			self.palette_files.push({ .full_path = tab.path.copy(mem), .rel_path = file_name(tab.path).copy(mem) });
+		}
+	}
+	@pool() {
+		kit_candidates::PaletteItem[] items = mem::temp_array(kit_candidates::PaletteItem, self.palette_files.len());
+		foreach (i, &f : self.palette_files) {
+			items[i] = { .label = f.rel_path };
+		}
+		self.palette_mode = FILES;
+		String empty = self.root_dir.len ? "No matching files"
+			: "No folder open — use Open Folder… to search files";
+		self.palette.@change(cx ; kit_candidates::CommandPalette* pal) {
+			pal.open_items(cx, items, placeholder: "Open file by name…", empty_message: empty);
+		};
+	};
+}
+
+<* Execute the command or open the file confirmed in the workspace palette. *>
+fn void Workspace.palette_confirmed(&self, Cx* cx) {
+	sz chosen = self.palette.get(cx)!!.chosen;
+	PaletteMode mode = self.palette_mode;
+	self.palette_mode = NONE;
+	if (chosen < 0) return;
+	if (mode == COMMANDS && chosen < self.palette_commands.len()) {
+		CommandId id = self.palette_commands[chosen];
+		self.run_command(cx, id);
+		if (self.pending == NONE && !self.palette_open(cx)) restore_editor_focus(self, cx);
+		return;
+	}
+	if (mode == FILES && chosen < self.palette_files.len()) {
+		@pool() {
+			String target = self.palette_files[chosen].full_path.tcopy();
+			(void)self.open_file(cx, target);
+		};
+	}
+}
+
+<* Clear palette state and return focus to the active editor when the palette is dismissed. *>
+fn void Workspace.palette_dismissed(&self, Cx* cx) {
+	self.palette_mode = NONE;
+	restore_editor_focus(self, cx);
+}
+
+<* Dispatch a workspace command from either the menu bar or the command palette. *>
+fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
+	switch (id) {
+		case NEW_FILE: self.new_file(cx);
+		case OPEN_FILE: self.open(cx);
+		case OPEN_FOLDER: self.choose_folder(cx);
+		case QUICK_OPEN_FILE: self.open_file_search(cx);
+		case SAVE: self.save(cx);
+		case SAVE_AS: self.save_as(cx);
+		case CLOSE_TAB: self.close_active_tab(cx);
+		case CLOSE_WINDOW: self.request_close(cx);
+		case UNDO: self.edit(cx, kit::EditorAction.UNDO);
+		case REDO: self.edit(cx, kit::EditorAction.REDO);
+		case CUT: self.edit(cx, kit::EditorAction.CUT);
+		case COPY: self.edit(cx, kit::EditorAction.COPY);
+		case PASTE: self.edit(cx, kit::EditorAction.PASTE);
+		case SELECT_ALL: self.edit(cx, kit::EditorAction.SELECT_ALL);
+		case COMMAND_PALETTE: self.open_command_palette(cx);
+		case TOGGLE_SIDEBAR: self.toggle_sidebar(cx);
+		case TOGGLE_WRAP: self.toggle_wrap(cx);
+		case DARK_THEME: self.use_dark_theme(cx);
+		case LIGHT_THEME: self.use_light_theme(cx);
+		case FOLLOW_SYSTEM_THEME: self.follow_system_theme(cx);
+	}
 }
 
 <* Toggle line wrapping across open editors and for newly opened tabs. *>
@@ -497,8 +642,11 @@ fn void Workspace.render(&self, Cx* cx) {
 	cx.guard_close(any_modified ? cx.on_click(&Workspace.ask_close) : (On) { });
 
 	bool sidebar_open = !self.sidebar.get(cx)!!.collapsed;
-	set_menus(self, cx, t, sidebar_open, active != null);
+	bool pal_open = self.palette_open(cx);
+	set_menus(self, cx, t, sidebar_open, active != null, pal_open);
 	kit::on_change(cx, self.tree, cx.on_click(&Workspace.open_tree_selection));
+	kit::on_change(cx, self.palette, cx.on_click(&Workspace.palette_confirmed));
+	kit_candidates::on_palette_dismiss(cx, self.palette, cx.on_click(&Workspace.palette_dismissed));
 	if (active) kit::on_change(cx, active.editor, cx.on_click(&Workspace.editor_changed));
 
 	Style root_style = {
@@ -519,6 +667,7 @@ fn void Workspace.render(&self, Cx* cx) {
 			}
 		};
 		render_status_bar(self, cx, active, active_ed, t, active_modified);
+		cx.view(self.palette);
 		if (self.pending != NONE) render_unsaved_dialog(self, cx, t, modified_count);
 	};
 }
@@ -685,104 +834,38 @@ fn void render_title_bar(Workspace* self, Cx* cx, Tab* active, bool active_modif
 	);
 }
 
-fn void set_menus(Workspace* self, Cx* cx, Theme* t, bool sidebar_open, bool has_tab) @private {
-	bool modal = self.pending != NONE;
-	bool no_edit = modal || !has_tab;
-	MenuItem[] file = {
-		{ .label = "New File", .keys = "primary+n", .on = cx.on_click(&Workspace.new_file), .disabled = modal },
-		{ .label = "Open…", .keys = "primary+o", .on = cx.on_click(&Workspace.open), .disabled = modal },
-		{
-			.label = "Open Folder…",
-			.keys = "primary+shift+o",
-			.on = cx.on_click(&Workspace.choose_folder),
-			.disabled = modal,
-		},
-		{ },
-		{ .label = "Save", .keys = "primary+s", .on = cx.on_click(&Workspace.save), .disabled = no_edit },
-		{
-			.label = "Save As…",
-			.keys = "primary+shift+s",
-			.on = cx.on_click(&Workspace.save_as),
-			.disabled = no_edit
-		},
-		{ },
-		{
-			.label = "Close Tab",
-			.keys = "primary+w",
-			.on = cx.on_click(&Workspace.close_active_tab),
-			.disabled = modal,
-		},
-		{
-			.label = "Close Window",
-			.keys = "primary+shift+w",
-			.on = cx.on_click(&Workspace.request_close),
-			.disabled = modal,
-		},
+fn void close_palette(Workspace* self, Cx* cx) @private {
+	self.palette_mode = NONE;
+	self.palette.@change(cx ; kit_candidates::CommandPalette* pal) {
+		pal.close();
 	};
-	MenuItem[] edit = {
-		{
-			.label = "Undo",
-			.keys = "primary+z",
-			.on = cx.on_click(&Workspace.edit, kit::EditorAction.UNDO),
-			.disabled = no_edit,
-		},
-		{
-			.label = "Redo",
-			.keys = "primary+shift+z",
-			.on = cx.on_click(&Workspace.edit, kit::EditorAction.REDO),
-			.disabled = no_edit,
-		},
-		{ },
-		{
-			.label = "Cut",
-			.keys = "primary+x",
-			.on = cx.on_click(&Workspace.edit, kit::EditorAction.CUT),
-			.disabled = no_edit,
-		},
-		{
-			.label = "Copy",
-			.keys = "primary+c",
-			.on = cx.on_click(&Workspace.edit, kit::EditorAction.COPY),
-			.disabled = no_edit,
-		},
-		{
-			.label = "Paste",
-			.keys = "primary+v",
-			.on = cx.on_click(&Workspace.edit, kit::EditorAction.PASTE),
-			.disabled = no_edit,
-		},
-		{
-			.label = "Select All",
-			.keys = "primary+a",
-			.on = cx.on_click(&Workspace.edit, kit::EditorAction.SELECT_ALL),
-			.disabled = no_edit,
-		},
+}
+
+fn void restore_editor_focus(Workspace* self, Cx* cx) @private {
+	if (self.active >= 0) cx.focus(self.tabs[self.active].editor);
+}
+
+fn void forward_edit_to_palette_input(Workspace* self, Cx* cx, kit::EditorAction action) @private {
+	kit::TextAction text_action;
+	switch (action) {
+		case UNDO: text_action = UNDO;
+		case REDO: text_action = REDO;
+		case CUT: text_action = CUT;
+		case COPY: text_action = COPY;
+		case PASTE: text_action = PASTE;
+		case SELECT_ALL: text_action = SELECT_ALL;
+		default: return;
+	}
+	entity::Handle{kit::TextField} input = self.palette.get(cx)!!.input;
+	input.@change(cx ; kit::TextField* tf) {
+		tf.act(cx, text_action);
 	};
-	MenuItem[] view = {
-		{
-			.label = "Sidebar",
-			.keys = "primary+b",
-			.on = cx.on_click(self.sidebar, kit::SplitToggle.TOGGLE),
-			.checked = sidebar_open,
-		},
-		{ .label = "Wrap Lines", .on = cx.on_click(&Workspace.toggle_wrap), .checked = self.wrap },
-		{ },
-		{
-			.label = "Dark Theme",
-			.on = cx.on_click(&Workspace.use_dark_theme),
-			.checked = !self.follows_system_theme && t.dark,
-		},
-		{
-			.label = "Light Theme",
-			.on = cx.on_click(&Workspace.use_light_theme),
-			.checked = !self.follows_system_theme && !t.dark,
-		},
-		{
-			.label = "Follow System Theme",
-			.on = cx.on_click(&Workspace.follow_system_theme),
-			.checked = self.follows_system_theme,
-		},
-	};
+}
+
+fn void set_menus(Workspace* self, Cx* cx, Theme* t, bool sidebar_open, bool has_tab, bool pal_open) @private {
+	MenuItem[] file = build_menu_group(self, cx, t, FILE, sidebar_open, has_tab, pal_open);
+	MenuItem[] edit = build_menu_group(self, cx, t, EDIT, sidebar_open, has_tab, pal_open);
+	MenuItem[] view = build_menu_group(self, cx, t, VIEW, sidebar_open, has_tab, pal_open);
 	cx.set_menu_bar(
 		{
 			{ .label = "File", .items = file },
@@ -790,6 +873,50 @@ fn void set_menus(Workspace* self, Cx* cx, Theme* t, bool sidebar_open, bool has
 			{ .label = "View", .items = view },
 		}
 	);
+}
+
+fn MenuItem[] build_menu_group(
+	Workspace* self,
+	Cx* cx,
+	Theme* t,
+	CommandGroup group,
+	bool sidebar_open,
+	bool has_tab,
+	bool pal_open
+) @private {
+	bool confirm_modal = self.pending != NONE;
+	List{MenuItem} out;
+	out.tinit();
+	foreach (spec : WORKSPACE_COMMANDS) {
+		if (spec.group != group) continue;
+		if (spec.separator_before) out.push({ });
+		bool disabled = confirm_modal;
+		if (!disabled && pal_open) {
+			bool keep_for_palette = spec.id == COMMAND_PALETTE || spec.id == QUICK_OPEN_FILE || spec.is_edit;
+			disabled = !keep_for_palette;
+		} else if (!disabled && spec.needs_tab && !has_tab) {
+			disabled = true;
+		}
+		bool checked = false;
+		switch (spec.id) {
+			case TOGGLE_SIDEBAR: checked = sidebar_open;
+			case TOGGLE_WRAP: checked = self.wrap;
+			case DARK_THEME: checked = !self.follows_system_theme && t.dark;
+			case LIGHT_THEME: checked = !self.follows_system_theme && !t.dark;
+			case FOLLOW_SYSTEM_THEME: checked = self.follows_system_theme;
+			default: break;
+		}
+		out.push(
+			{
+				.label = spec.menu_label,
+				.keys = spec.keys,
+				.on = cx.on_click(&Workspace.run_command, spec.id),
+				.disabled = disabled,
+				.checked = checked,
+			}
+		);
+	}
+	return out.array_view();
 }
 
 fn void render_sidebar(Workspace* self, Cx* cx, Theme* t) @private {
