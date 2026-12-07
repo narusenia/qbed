@@ -214,11 +214,12 @@ fn void Workspace.trigger_completion(&self, Cx* cx) {
 }
 
 <*
- Answer `kit::on_completion_asked` from the active editor by querying `ccu-lsp` (or falling back to word completion).
+ Answer `kit::on_completion_asked` from a tab's editor by querying `ccu-lsp` (or falling back to word completion).
 *>
-fn void Workspace.completion_asked(&self, Cx* cx) {
+fn void Workspace.completion_asked(&self, Cx* cx, ulong tab_id) {
 	if (self.pending != NONE || self.palette_open(cx)) return cx.skip_render();
-	Tab* tab = self.active_tab();
+	sz idx = find_tab_by_id(self, tab_id);
+	Tab* tab = idx >= 0 ? &self.tabs[idx] : self.active_tab();
 	if (!tab) return cx.skip_render();
 	if (!is_lsp_tab(tab) || !self.lsp.client || !self.lsp.client.is_ready()) {
 		tab.editor.@change(cx ; kit::Editor* ed) {
@@ -239,10 +240,11 @@ fn void Workspace.completion_asked(&self, Cx* cx) {
 	cx.skip_render();
 }
 
-<* Answer `kit::on_hover_asked` from the active editor by querying `ccu-lsp` at `editor.hover_at`. *>
-fn void Workspace.hover_asked(&self, Cx* cx) {
+<* Answer `kit::on_hover_asked` from a tab's editor by querying `ccu-lsp` at `editor.hover_at`. *>
+fn void Workspace.hover_asked(&self, Cx* cx, ulong tab_id) {
 	if (self.pending != NONE || self.palette_open(cx)) return cx.skip_render();
-	Tab* tab = self.active_tab();
+	sz idx = find_tab_by_id(self, tab_id);
+	Tab* tab = idx >= 0 ? &self.tabs[idx] : self.active_tab();
 	if (!tab || !is_lsp_tab(tab) || !self.lsp.client || !self.lsp.client.is_ready()) return cx.skip_render();
 	kit::Editor* ed = tab.editor.get(cx)!!;
 	if (ed.hover_at < 0) return cx.skip_render();
@@ -628,8 +630,9 @@ fn bool has_duplicate_diagnostic(List{lsp::Diagnostic}* list, lsp::Diagnostic* c
 
 fn void apply_completion_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 	if (ev.request_id != self.lsp.completion_req_id) return;
-	Tab* active = self.active_tab();
-	if (!active || active.id != self.lsp.completion_tab_id) return;
+	sz idx = find_tab_by_id(self, self.lsp.completion_tab_id);
+	if (idx < 0) return;
+	Tab* active = &self.tabs[idx];
 	kit::Editor* ed = active.editor.get(cx)!!;
 	sz caret = primary_caret(ed);
 	sz from = word_prefix_start(&ed.buffer.text, caret);
@@ -799,8 +802,9 @@ fn void apply_definition_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @priv
 
 fn void apply_hover_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 	if (ev.request_id != self.lsp.hover_req_id) return;
-	Tab* active = self.active_tab();
-	if (!active || active.id != self.lsp.hover_tab_id) return;
+	sz idx = find_tab_by_id(self, self.lsp.hover_tab_id);
+	if (idx < 0) return;
+	Tab* active = &self.tabs[idx];
 	kit::Editor* ed = active.editor.get(cx)!!;
 	@pool() {
 		String formatted = format_hover_plain(tmem, ev.hover.contents);

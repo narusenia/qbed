@@ -54,7 +54,9 @@ fn Element* find_text_element(Element* e, String target) {
 
 fn Element* find_tab_text(Element* e, String target) {
 	if (!e) return null;
-	if (e.text == target && e.parent && e.parent.on && e.parent.on.middle_click) return e;
+	if (e.text == target && e.parent && e.parent.parent && e.parent.parent.on && e.parent.parent.on.middle_click) {
+		return e;
+	}
 	for (Element* c = e.first_child; c; c = c.next) {
 		Element* found = find_tab_text(c, target);
 		if (found) return found;
@@ -577,7 +579,10 @@ fn void many_open_tabs_scroll_horizontally_in_tab_bar() {
 	WorkspaceHandle ws = @open_workspace(&app);
 	for (int i = 0; i < 14; i++) press_primary(&app, 'n');
 	test::eq(ws.get(&app)!!.tabs.len(), 15);
-	test::@check(ws.get(&app)!!.tab_scroll.max_x > 0);
+	qbed::Workspace* w = ws.get(&app)!!;
+	kit::Dock* d = w.dock.get(&app)!!;
+	int group = d.panels[w.tabs[0].dock_panel].group;
+	test::@check(d.nodes[group].scroll.max_x > 0);
 }
 
 fn void middle_clicking_a_tab_closes_it_and_duplicate_names_show_parent_hint() {

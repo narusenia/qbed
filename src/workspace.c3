@@ -41,9 +41,10 @@ struct TabSyntax {
 	bool pending_reveal; // reveal caret on next render once rows are measured
 }
 
-<* One open file (or untitled buffer) represented as a tab in a workspace. *>
+<* One open file (or untitled buffer) represented as a closable document tab in a workspace dock. *>
 struct Tab {
 	ulong id; // stable non-zero id for element keys and pending dialog targeting
+	int dock_panel; // document panel index in `Workspace.dock`, or -1 before registration
 	entity::Handle{kit::Editor} editor;
 	String path; // heap path on disk; empty when untitled
 	TabSyntax* syntax; // heap-allocated so its address stays stable across `Workspace.tabs` resizes
@@ -82,16 +83,15 @@ struct Workspace {
 	usz settings_tab;
 	Scroll settings_scroll;
 	Scroll settings_keymap_scroll;
-	bool tab_bar_hovered;
 	bool problems_hovered;
 	bool output_hovered;
+	int last_dock_active; // last `dock.active` observed so clicks/drags on dock document tabs sync `active`
 	bool watch_settings;
 	TimerId settings_timer;
 	ulong layout_focus_sig; // detects dock/inline-bar layout shifts so focused editors keep focus
 	PaletteMode palette_mode;
 	List{CommandId} palette_commands; // parallels items shown in COMMANDS mode
 	List{WorkspaceFile} palette_files; // parallels items shown in FILES mode
-	Scroll tab_scroll; // horizontal scroll for the tab strip
 	Scroll problems_scroll; // vertical scroll for the Problems panel
 	Scroll output_scroll; // vertical scroll for the Output panel
 	DString output; // workspace activity log shown in the Output panel
@@ -132,13 +132,14 @@ fn entity::Handle{Workspace} create_workspace(
 	kit::MenuBar menu = kit::menu_bar();
 	menu.skin = &workspace_menu_skin;
 
+	kit::Dock dock = make_dock_base();
 	Workspace ws = {
 		.active = -1,
+		.last_dock_active = -1,
 		.next_tab_id = 1,
 		.font = font,
 		.wrap = true,
 		.bar = entity::create(app, menu),
-		.dock = entity::create(app, make_dock(layout_json)),
 		.tree = entity::create(app, ft),
 		.palette = entity::create(app, kit::command_palette(app)),
 		.find_input = entity::create(app, find_tf),
@@ -171,9 +172,14 @@ fn entity::Handle{Workspace} create_workspace(
 
 	if (root_dir.len) replace_string(&ws.root_dir, root_dir);
 	if (path.len || text.len || !root_dir.len) {
-		ws.tabs.push(make_tab(&ws, app, path, text));
+		Tab initial = make_tab(&ws, app, path, text);
+		open_tab_in_dock(&dock, &initial);
+		ws.tabs.push(initial);
 		ws.active = 0;
 	}
+	load_dock_layout(&dock, layout_json);
+	ws.last_dock_active = dock.active;
+	ws.dock = entity::create(app, dock);
 	entity::Handle{Workspace} h = entity::create(app, ws);
 	Workspace* w = h.get(app)!!;
 	w.handle = h;
@@ -308,10 +314,13 @@ fn void Workspace.append_output(&self, String line) {
 fn void Workspace.new_file(&self, Cx* cx) {
 	if (self.pending != NONE) return;
 	Tab tab = make_tab(self, cx.app, "", "");
+	self.dock.@change(cx ; kit::Dock* d) {
+		open_tab_in_dock(d, &tab);
+		self.last_dock_active = d.active;
+	};
 	self.tabs.push(tab);
 	self.active = self.tabs.len() - 1;
 	sync_tree_active(self, cx);
-	ensure_panel_shown(self, cx, PANEL_EDITOR);
 	self.set_status("");
 	cx.focus(tab.editor);
 }
@@ -327,8 +336,12 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 		sz existing = find_tab_by_path(self, target);
 		if (existing >= 0) {
 			self.active = existing;
+			int panel = self.tabs[existing].dock_panel;
+			self.dock.@change(cx ; kit::Dock* d) {
+				if (panel >= 0) d.set_hidden(panel, false);
+				self.last_dock_active = d.active;
+			};
 			sync_tree_active(self, cx);
-			ensure_panel_shown(self, cx, PANEL_EDITOR);
 			self.set_status("");
 			cx.focus(self.tabs[existing].editor);
 			return true;
@@ -354,13 +367,29 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 			replace_string(&tab.path, target);
 			(void)tab.editor.notify(cx);
 			self.active = 0;
+			self.dock.@change(cx ; kit::Dock* d) {
+				if (tab.dock_panel >= 0) {
+					String name = file_name(target);
+					d.rename(tab.dock_panel, name, tab_parent_hint(self, 0), id: target);
+					d.panels[tab.dock_panel].icon = kit::file_icon(name);
+					d.panels[tab.dock_panel].modified = false;
+					d.set_hidden(tab.dock_panel, false);
+				} else {
+					open_tab_in_dock(d, tab);
+				}
+				self.last_dock_active = d.active;
+			};
 		} else {
-			self.tabs.push(make_tab(self, cx.app, target, (String)data));
+			Tab tab = make_tab(self, cx.app, target, (String)data);
+			self.dock.@change(cx ; kit::Dock* d) {
+				open_tab_in_dock(d, &tab);
+				self.last_dock_active = d.active;
+			};
+			self.tabs.push(tab);
 			self.active = self.tabs.len() - 1;
 		}
 		lsp_tab_opened(self, cx, &self.tabs[self.active]);
 		sync_tree_active(self, cx);
-		ensure_panel_shown(self, cx, PANEL_EDITOR);
 		self.set_status("");
 		logging::info("opened %s", target);
 		self.append_output(string::tformat("opened %s", target));
@@ -382,9 +411,36 @@ fn void Workspace.open_tree_selection(&self, Cx* cx) {
 fn void Workspace.select_tab(&self, Cx* cx, usz index) {
 	if (self.pending != NONE || index >= (usz)self.tabs.len()) return;
 	self.active = (sz)index;
+	int panel = self.tabs[self.active].dock_panel;
+	self.dock.@change(cx ; kit::Dock* d) {
+		if (panel >= 0) d.set_hidden(panel, false);
+		self.last_dock_active = d.active;
+	};
 	sync_tree_active(self, cx);
-	ensure_panel_shown(self, cx, PANEL_EDITOR);
 	cx.focus(self.tabs[self.active].editor);
+}
+
+<* Mark the tab whose editor received keyboard focus as active in the workspace and dock. *>
+fn void Workspace.focus_tab(&self, Cx* cx, ulong tab_id) {
+	if (self.pending != NONE) return cx.skip_render();
+	sz idx = find_tab_by_id(self, tab_id);
+	if (idx < 0) return cx.skip_render();
+	int panel = self.tabs[idx].dock_panel;
+	if (idx == self.active && self.last_dock_active == panel) return cx.skip_render();
+	self.active = idx;
+	self.dock.@change(cx ; kit::Dock* d) {
+		if (panel >= 0) d.active = panel;
+		self.last_dock_active = d.active;
+	};
+	sync_tree_active(self, cx);
+}
+
+<* Handle `kit::on_dock_close` when a document's close button or middle click asks to close it. *>
+fn void Workspace.dock_close_document(&self, Cx* cx) {
+	int panel = self.dock.get(cx)!!.closing;
+	sz idx = find_tab_by_dock_panel(self, panel);
+	if (idx < 0) return;
+	self.request_close_tab(cx, (usz)idx);
 }
 
 <* Cycle to the next (`delta > 0`) or previous (`delta < 0`) open tab, wrapping around. *>
@@ -472,6 +528,11 @@ fn void Workspace.request_close_tab(&self, Cx* cx, usz index) {
 	sz idx = (sz)index;
 	if (self.tabs[idx].editor.get(cx)!!.modified()) {
 		self.active = idx;
+		int panel = self.tabs[idx].dock_panel;
+		self.dock.@change(cx ; kit::Dock* d) {
+			if (panel >= 0) d.set_hidden(panel, false);
+			self.last_dock_active = d.active;
+		};
 		sync_tree_active(self, cx);
 		self.pending = CLOSE_TAB;
 		self.pending_tab = self.tabs[idx].id;
@@ -490,9 +551,6 @@ fn void Workspace.close_active_tab(&self, Cx* cx) {
 	self.request_close(cx);
 }
 
-<* Track pointer hover over the document tab strip so its scrollbar only appears while hovered. *>
-fn void Workspace.set_tab_bar_hovered(&self, Cx* cx, bool over) => self.tab_bar_hovered = over;
-
 <* Track pointer hover over the Problems panel so its scrollbar only appears while hovered. *>
 fn void Workspace.set_problems_hovered(&self, Cx* cx, bool over) => self.problems_hovered = over;
 
@@ -506,6 +564,11 @@ fn void Workspace.request_close(&self, Cx* cx) {
 	sz dirty = first_modified_tab(self, cx);
 	if (dirty >= 0) {
 		self.active = dirty;
+		int panel = self.tabs[dirty].dock_panel;
+		self.dock.@change(cx ; kit::Dock* d) {
+			if (panel >= 0) d.set_hidden(panel, false);
+			self.last_dock_active = d.active;
+		};
 		sync_tree_active(self, cx);
 		self.pending = CLOSE_WINDOW;
 		self.pending_tab = self.tabs[dirty].id;
@@ -618,6 +681,7 @@ fn void Workspace.reset_layout(&self, Cx* cx) {
 	self.dock.@change(cx ; kit::Dock* d) {
 		d.load(DEFAULT_LAYOUT)!!;
 		d.pinned_size = { };
+		self.last_dock_active = d.active;
 	};
 }
 
@@ -630,8 +694,12 @@ fn void Workspace.open_problem(&self, Cx* cx, ProblemClick click) {
 		Tab* tab = &self.tabs[idx];
 		if (click.diag_index < 0 || click.diag_index >= tab.syntax.diagnostics.len()) return;
 		self.active = idx;
+		int panel = tab.dock_panel;
+		self.dock.@change(cx ; kit::Dock* d) {
+			if (panel >= 0) d.set_hidden(panel, false);
+			self.last_dock_active = d.active;
+		};
 		sync_tree_active(self, cx);
-		ensure_panel_shown(self, cx, PANEL_EDITOR);
 		lsp::Diagnostic* d = &tab.syntax.diagnostics[click.diag_index];
 		jump_tab_to_position(self, cx, tab, d.range.start);
 		self.set_status(d.message, is_error: d.severity == ERROR);
@@ -890,13 +958,29 @@ fn void Workspace.editor_pane_key(&self, Cx* cx, KeyEvent event) {
 	cx.skip_render();
 }
 
-<* React to user edits in the active editor: clear transient status and notify the LSP session. *>
-fn void Workspace.editor_changed(&self, Cx* cx) {
-	Tab* active = self.active_tab();
+<* React to user edits in a tab's editor: clear transient status and notify the LSP session. *>
+fn void Workspace.editor_changed(&self, Cx* cx, ulong tab_id) {
+	sz idx = find_tab_by_id(self, tab_id);
+	Tab* tab = idx >= 0 ? &self.tabs[idx] : self.active_tab();
 	bool had_status = self.status.len > 0;
 	if (had_status) self.set_status("");
-	if (active) lsp_on_editor_changed(self, cx, active);
+	if (tab) lsp_on_editor_changed(self, cx, tab);
 	if (!had_status) cx.skip_render();
+}
+
+<* Activate the right-clicked split editor tab and open the editor context menu at the pointer. *>
+fn void Workspace.context_menu_for_tab(&self, Cx* cx, ulong tab_id) {
+	sz idx = find_tab_by_id(self, tab_id);
+	if (idx >= 0 && idx != self.active) {
+		self.active = idx;
+		int panel = self.tabs[idx].dock_panel;
+		self.dock.@change(cx ; kit::Dock* d) {
+			if (panel >= 0) d.active = panel;
+			self.last_dock_active = d.active;
+		};
+		sync_tree_active(self, cx);
+	}
+	self.context_menu(cx);
 }
 
 <* Open the editor context menu at the pointer, showing configured shortcuts from the active keymap. *>
@@ -1001,23 +1085,42 @@ fn void Workspace.context_menu(&self, Cx* cx) {
 <* Render the workspace: title bar, menus, dockable panels, status bar and dialogs. *>
 fn void Workspace.render(&self, Cx* cx) {
 	Theme* t = cx.theme();
+	kit::Dock* dock = self.dock.get(cx)!!;
+	if (dock.active != self.last_dock_active) {
+		self.last_dock_active = dock.active;
+		sz dock_idx = find_tab_by_dock_panel(self, dock.active);
+		if (dock_idx >= 0 && dock_idx != self.active) {
+			self.active = dock_idx;
+			if (try ft = self.tree.get(cx)) {
+				ft.set_active(self.tabs[dock_idx].path);
+				(void)self.tree.notify(cx);
+			}
+			if (self.pending == NONE && !self.settings_open && !self.palette_open(cx)) {
+				cx.focus(self.tabs[dock_idx].editor);
+			}
+		}
+	}
+
 	bool any_modified = false;
 	sz modified_count = 0;
-	foreach (&tab : self.tabs) {
-		if (tab.editor.get(cx)!!.modified()) {
+	foreach (i, &tab : self.tabs) {
+		kit::Editor* ed = tab.editor.get(cx)!!;
+		bool mod = ed.modified();
+		if (mod) {
 			any_modified = true;
 			modified_count++;
 		}
+		if (tab.syntax && tab.syntax.pending_reveal && ed.row_height > 0
+			&& ed.rows.len() == ed.buffer.text.line_count()) {
+			reveal_editor_caret(ed, cx);
+			tab.syntax.pending_reveal = false;
+		}
+		sync_dock_document_tab(self, dock, (sz)i, mod);
 	}
 	Tab* active = self.active_tab();
 	kit::Editor* active_ed = active ? active.editor.get(cx)!! : null;
 	bool active_modified = active_ed ? active_ed.modified() : false;
 	lsp_ensure_started(self, cx);
-	if (active && active_ed && active.syntax.pending_reveal && active_ed.row_height > 0
-		&& active_ed.rows.len() == active_ed.buffer.text.line_count()) {
-		reveal_editor_caret(active_ed, cx);
-		active.syntax.pending_reveal = false;
-	}
 
 	if (self.pending != NONE) {
 		sz idx = find_tab_by_id(self, self.pending_tab);
@@ -1032,7 +1135,6 @@ fn void Workspace.render(&self, Cx* cx) {
 	cx.set_edited(any_modified);
 	cx.guard_close(any_modified ? cx.on_click(&Workspace.ask_close) : (On) { });
 
-	kit::Dock* dock = self.dock.get(cx)!!;
 	ulong focus_sig = workspace_layout_focus_sig(self, dock);
 	if (self.layout_focus_sig && self.layout_focus_sig != focus_sig && cx.app.window.focus_generation) {
 		// shortcut: qbui gap Focused element loses focus when Dock or sibling layout changes, remove when qbui has it
@@ -1041,14 +1143,15 @@ fn void Workspace.render(&self, Cx* cx) {
 	self.layout_focus_sig = focus_sig;
 	bool pal_open = self.palette_open(cx);
 	set_menus(self, cx, t, dock, active != null, pal_open);
+	kit::on_dock_close(cx, self.dock, cx.on_click(&Workspace.dock_close_document));
 	kit::on_change(cx, self.tree, cx.on_click(&Workspace.open_tree_selection));
 	kit::on_change(cx, self.palette, cx.on_click(&Workspace.palette_confirmed));
 	kit::on_palette_dismiss(cx, self.palette, cx.on_click(&Workspace.palette_dismissed));
 	kit::on_change(cx, self.find_input, cx.on_click(&Workspace.find_query_changed));
-	if (active) {
-		kit::on_change(cx, active.editor, cx.on_click(&Workspace.editor_changed));
-		kit::on_completion_asked(cx, active.editor, cx.on_click(&Workspace.completion_asked));
-		kit::on_hover_asked(cx, active.editor, cx.on_click(&Workspace.hover_asked));
+	foreach (&tab : self.tabs) {
+		kit::on_change(cx, tab.editor, cx.on_click(&Workspace.editor_changed, tab.id));
+		kit::on_completion_asked(cx, tab.editor, cx.on_click(&Workspace.completion_asked, tab.id));
+		kit::on_hover_asked(cx, tab.editor, cx.on_click(&Workspace.hover_asked, tab.id));
 	}
 
 	Style root_style = {
@@ -1064,9 +1167,10 @@ fn void Workspace.render(&self, Cx* cx) {
 		headless::@dock(cx, self.dock, workspace_dock_look(t) ; String id) {
 			switch (id) {
 				case PANEL_FILES: render_files_panel(self, cx, t);
-				case PANEL_EDITOR: render_editor_pane(self, cx, t, active);
+				case PANEL_EDITOR: render_empty_editor(self, cx, t);
 				case PANEL_PROBLEMS: render_problems_panel(self, cx, t);
-				default: render_output_panel(self, cx, t);
+				case PANEL_OUTPUT: render_output_panel(self, cx, t);
+				default: render_document_pane(self, cx, t, dock, id, active);
 			}
 		};
 		render_status_bar(self, cx, dock, active, active_ed, t, active_modified);
@@ -1113,6 +1217,7 @@ fn Tab make_tab(Workspace* self, App* app, String path, String text) @private {
 	ulong id = self.next_tab_id++;
 	Tab tab = {
 		.id = id,
+		.dock_panel = -1,
 		.editor = editor_handle,
 		.path = path.len ? path.copy(mem) : (String) { },
 		.syntax = state,
@@ -1156,6 +1261,39 @@ fn sz find_tab_by_id(Workspace* self, ulong id) @private {
 	return -1;
 }
 
+fn sz find_tab_by_dock_panel(Workspace* self, int panel) @private {
+	if (panel < 0) return -1;
+	foreach (i, &tab : self.tabs) {
+		if (tab.dock_panel == panel) return i;
+	}
+	return -1;
+}
+
+fn String tab_dock_id(Tab* tab, Allocator allocator) @private {
+	if (tab.path.len) return tab.path.copy(allocator);
+	return string::format(allocator, "untitled:%d", tab.id);
+}
+
+fn void open_tab_in_dock(kit::Dock* dock, Tab* tab) @private {
+	@pool() {
+		String doc_id = tab_dock_id(tab, tmem);
+		String name = file_name(tab.path);
+		tab.dock_panel = dock.open(doc_id, name, kit::file_icon(name));
+	};
+}
+
+fn void sync_dock_document_tab(Workspace* self, kit::Dock* dock, sz index, bool modified) @private {
+	Tab* tab = &self.tabs[index];
+	if (tab.dock_panel < 0 || tab.dock_panel >= dock.panels.len()) return;
+	headless::DockPanel* p = &dock.panels[tab.dock_panel];
+	if (!p.document || !p.id.len) return;
+	String name = file_name(tab.path);
+	String detail = tab_parent_hint(self, index);
+	p.modified = modified;
+	p.icon = kit::file_icon(name);
+	if (p.title != name || p.detail != detail) dock.rename(tab.dock_panel, name, detail);
+}
+
 fn sz first_modified_tab(Workspace* self, Cx* cx) @private {
 	foreach (i, &tab : self.tabs) {
 		if (tab.editor.get(cx)!!.modified()) return i;
@@ -1178,15 +1316,6 @@ fn void sync_tree_active(Workspace* self, Cx* cx) @private {
 	};
 }
 
-fn void ensure_panel_shown(Workspace* self, Cx* cx, String panel_id) @private {
-	kit::Dock* d = self.dock.get(cx)!!;
-	int p = d.find(panel_id);
-	if (p < 0 || d.showing(p)) return;
-	self.dock.@change(cx ; kit::Dock* dock) {
-		dock.set_hidden(p, false);
-	};
-}
-
 fn bool save_tab_to(Workspace* self, Cx* cx, sz index, String path) @private {
 	Tab* tab = &self.tabs[index];
 	kit::Editor* e = tab.editor.get(cx)!!;
@@ -1201,6 +1330,21 @@ fn bool save_tab_to(Workspace* self, Cx* cx, sz index, String path) @private {
 	};
 	e.mark_saved();
 	(void)tab.editor.notify(cx);
+	int panel = tab.dock_panel;
+	if (panel >= 0) {
+		self.dock.@change(cx ; kit::Dock* d) {
+			@pool() {
+				String name = file_name(tab.path);
+				String detail = tab_parent_hint(self, index);
+				String new_id = tab_dock_id(tab, tmem);
+				int clash = d.find(new_id);
+				if (clash >= 0 && clash != panel) new_id = string::tformat("%s#%d", tab.path, tab.id);
+				d.rename(panel, name, detail, id: new_id);
+				d.panels[panel].icon = kit::file_icon(name);
+				d.panels[panel].modified = false;
+			};
+		};
+	}
 	lsp_tab_saved(self, cx, tab);
 	if (index == self.active) sync_tree_active(self, cx);
 	self.set_status("Saved");
@@ -1236,6 +1380,7 @@ fn bool write_tab(Workspace* self, Cx* cx, sz index, bool ask) @private {
 
 fn void remove_tab(Workspace* self, Cx* cx, sz index) @private {
 	Tab tab = self.tabs[index];
+	int panel = tab.dock_panel;
 	lsp_tab_closed(self, cx, &tab);
 	if (tab.path.ptr) tab.path.free(mem);
 	if (try ed = tab.editor.get(cx)) {
@@ -1250,7 +1395,17 @@ fn void remove_tab(Workspace* self, Cx* cx, sz index) @private {
 	(void)tab.editor.release(cx);
 	self.tabs.remove_at(index);
 
-	if (!self.tabs.len()) {
+	int next_dock_active = -1;
+	self.dock.@change(cx ; kit::Dock* d) {
+		if (panel >= 0) d.remove(panel);
+		next_dock_active = d.active;
+	};
+	self.last_dock_active = next_dock_active;
+
+	sz next_idx = find_tab_by_dock_panel(self, next_dock_active);
+	if (next_idx >= 0) {
+		self.active = next_idx;
+	} else if (!self.tabs.len()) {
 		self.active = -1;
 	} else if (self.active > index) {
 		self.active--;
@@ -1266,6 +1421,11 @@ fn void advance_window_close(Workspace* self, Cx* cx) @private {
 	if (next >= 0) {
 		self.active = next;
 		self.pending_tab = self.tabs[next].id;
+		int panel = self.tabs[next].dock_panel;
+		self.dock.@change(cx ; kit::Dock* d) {
+			if (panel >= 0) d.set_hidden(panel, false);
+			self.last_dock_active = d.active;
+		};
 		sync_tree_active(self, cx);
 		return;
 	}
@@ -1475,129 +1635,25 @@ fn void render_files_panel(Workspace* self, Cx* cx, Theme* t) @private {
 	};
 }
 
-fn void render_editor_pane(Workspace* self, Cx* cx, Theme* t, Tab* active) @private {
-	// shortcut: qbui gap kit::Dock cannot host dynamic, closable document tabs, remove when qbui has it
+fn void render_document_pane(Workspace* self, Cx* cx, Theme* t, kit::Dock* dock, String id, Tab* active) @private {
+	sz idx = find_tab_by_dock_panel(self, dock.find(id));
+	if (idx < 0) return render_empty_editor(self, cx, t);
+	Tab* tab = &self.tabs[idx];
 	cx.@div({ .flex = COLUMN, .grow = 1, .bg = t.background }) {
-		render_tab_bar(self, cx, t);
-		cx.box({ .h = 1, .bg = t.border });
-		render_inline_editor_bar(self, cx, t, active);
-		if (active) {
-			cx.@div(
-				{ .flex = COLUMN, .grow = 1 },
-				cx.on_right_click(&Workspace.context_menu),
-				cx.on_key_down(&Workspace.editor_pane_key)
-			) {
-				cx.view(active.editor);
-			};
-		} else {
-			render_empty_editor(self, cx, t);
-		}
-	};
-}
-
-fn void render_tab_bar(Workspace* self, Cx* cx, Theme* t) @private {
-	// shortcut: qbui gap Scroll bars cannot auto-hide while resting or be hidden, remove when qbui has it
-	bool show_bar = self.tab_bar_hovered || self.tab_scroll.hover != 0;
-	Color bar_color = show_bar ? t.muted.alpha(96) : t.surface.alpha(1);
-	cx.@div(
-		{ .flex = ROW, .align = CENTER, .h = TAB_BAR_HEIGHT, .bg = t.surface },
-		cx.on_hover(&Workspace.set_tab_bar_hovered)
-	) {
+		if (active && tab.id == active.id) render_inline_editor_bar(self, cx, t, tab);
 		cx.@div(
-			{
-				.flex = ROW,
-				.grow = 1,
-				.h = TAB_BAR_HEIGHT,
-				.scroll = &self.tab_scroll,
-				.scroll_bar = { .width = 2, .color = bar_color },
-			}
+			{ .flex = COLUMN, .grow = 1 },
+			cx.on_focus(&Workspace.focus_tab, tab.id),
+			cx.on_right_click(&Workspace.context_menu_for_tab, tab.id),
+			cx.on_key_down(&Workspace.editor_pane_key)
 		) {
-			foreach (usz i, &tab : self.tabs) {
-				bool on = (sz)i == self.active;
-				String label = file_name(tab.path);
-				String detail = tab_parent_hint(self, (sz)i);
-				bool modified = tab.editor.get(cx)!!.modified();
-				Icon icon = kit::file_icon(label);
-				Style tab_style = {
-					.flex = COLUMN,
-					.h = TAB_BAR_HEIGHT,
-					.bg = on ? t.background : t.surface,
-					.hover = { .bg = on ? t.background : t.hover },
-					.focused = { .border_color = t.focus },
-					.cursor = POINTER,
-					.key = tab.id,
-				};
-				headless::@tab(
-					cx,
-					tab_style,
-					i,
-					(usz)self.tabs.len(),
-					self.active >= 0 ? (usz)self.active : 0,
-					&Workspace.select_tab ; bool shown
-				) {
-					cx.box({ .h = 2, .bg = on ? t.primary : { } });
-					cx.@div(
-						{
-							.flex = ROW,
-							.align = CENTER,
-							.grow = 1,
-							.pl = t.space * 2.5f,
-							.pr = t.space * 1.5f,
-							.gap = t.space * 1.5f,
-						},
-						cx.on_middle_click(&Workspace.request_close_tab, i)
-					) {
-						if (!icon.is_empty()) cx.icon(
-							icon,
-							{ .w = t.font_size.sm + 2, .color = on ? t.text : t.muted }
-						);
-						if (modified) cx.box({ .w = 6, .h = 6, .rounded = 3, .bg = t.primary });
-						cx.text(
-							label,
-							{ .color = on ? t.text : t.muted, .font_size = t.font_size.sm + 1, .nowrap = true }
-						);
-						if (detail.len) cx.text(
-							detail,
-							{ .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
-						);
-						cx.@div(
-							{
-								.w = 18,
-								.h = 18,
-								.align = CENTER,
-								.justify = CENTER,
-								.rounded = t.radius.sm,
-								.hover = { .bg = t.hover },
-								.cursor = POINTER,
-							},
-							cx.on_click(&Workspace.request_close_tab, i)
-						) {
-							cx.icon(Lucide.X, { .w = 10, .color = t.muted });
-						};
-					};
-				};
-				cx.box({ .w = 1, .h = TAB_BAR_HEIGHT, .bg = t.border });
-			}
-		};
-		cx.@div(
-			{
-				.w = 24,
-				.h = 24,
-				.mx = t.space,
-				.align = CENTER,
-				.justify = CENTER,
-				.rounded = t.radius.sm,
-				.hover = { .bg = t.hover },
-				.cursor = POINTER,
-			},
-			cx.on_click(&Workspace.new_file)
-		) {
-			cx.icon(Lucide.PLUS, { .w = 13, .color = t.muted });
+			cx.view(tab.editor);
 		};
 	};
 }
 
 fn void render_problems_panel(Workspace* self, Cx* cx, Theme* t) @private {
+	// shortcut: qbui gap Scroll bars cannot auto-hide while resting or be hidden, remove when qbui has it
 	bool show_bar = self.problems_hovered || self.problems_scroll.hover != 0;
 	Style scroll_style = {
 		.flex = COLUMN,

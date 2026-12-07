@@ -23,15 +23,6 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 
 ## Open
 
-### kit::Dock cannot host dynamic, closable document tabs
-
-- Step: 6
-- Tried: Letting open file tabs participate in docking (dragging a file tab to split editors side-by-side or across groups, and unifying document tabs with dock groups instead of nesting `kit::@tab_strip` inside a static `"Editor"` panel).
-- Got: `kit::Dock` (`qbui_kit` `src/headless/dock.c3:27-32, 102-108, 284-295`) only supports static, permanently registered panels: `Dock.add` stores non-owning `id`/`title` slices with no `remove`, `rename`, or `close` callback; groups draw a plain non-scrolling row of text labels with no close button, middle-click close, modified dot, detail label, or `+` button; and `Dock.load` re-inserts every registered panel, with no concept of an empty editor group when all file tabs are closed.
-- Expected: Dynamic closable tabs on `kit::Dock` (add/remove/update title, `on_close` / middle-click close, modified/detail/icon chrome, horizontal tab-strip scrolling, and keeping an empty editor group or domain separation between tool panels and document panes) so file tabs can be dragged to split and rearrange editors natively.
-- Smallest code: `qbui_kit` `src/headless/dock.c3:27-32, 102-108, 284-295` and `src/workspace.c3` (`render_editor_pane` / `render_tab_bar`).
-- Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (`render_editor_pane` keeps open files in a single `kit::@tab_strip` inside the static `"editor"` dock panel).
-
 ### No file-watching API in qbui
 
 - Step: 7
@@ -65,10 +56,20 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 - Tried: Hiding the horizontal scrollbar on the document tab strip (`kit::@tab_strip`) and vertical scrollbars on idle panels (`Problems`, `Output`, `Editor`) until hovered or scrolled, so narrow strips like the 26px tab bar do not permanently display a gray bar across the bottom of tabs.
 - Got: `push_scroll_bars` (`qbui_core` `src/draw.c3:169-183`) treats `scroll_bar.color.a == 0` as "fall back to default `SCROLL_BAR_COLOR` (alpha 140)" instead of hidden, has no auto-hide / fade-on-idle mode, and `kit::@tab_strip` (`qbui_kit` `src/tab_strip.c3:42`) hardcodes an always-visible scrollbar color.
 - Expected: An auto-hide option (or `scroll_bar.auto_hide` / `hidden`) on `ScrollBar` so scroll thumbs appear while scrolling or hovering and fade out at rest, plus honoring an explicitly transparent/hidden scrollbar on `kit::@tab_strip`.
-- Smallest code: `qbui_core` `src/draw.c3:169-183`, `qbui_kit` `src/tab_strip.c3:42`, and `src/workspace.c3` (`render_tab_bar`, `render_problems_panel`, `render_output_panel`).
-- Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (`render_tab_bar`, `render_problems_panel`, and `render_output_panel` track `on_hover` and pass `alpha(1)` when resting so the thumb is effectively invisible until hovered).
+- Smallest code: `qbui_core` `src/draw.c3:169-183`, `qbui_kit` `src/tab_strip.c3:42`, and `src/workspace.c3` (`render_problems_panel`, `render_output_panel`).
+- Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (`render_problems_panel` and `render_output_panel` track `on_hover` and pass `alpha(1)` when resting so the thumb is effectively invisible until hovered).
 
 ## Fixed
+
+### kit::Dock cannot host dynamic, closable document tabs
+
+- Step: 6
+- Tried: Letting open file tabs participate in docking (dragging a file tab to split editors side-by-side or across groups, and unifying document tabs with dock groups instead of nesting `kit::@tab_strip` inside a static `"Editor"` panel).
+- Got: `kit::Dock` (`qbui_kit` `src/headless/dock.c3:27-32, 102-108, 284-295`) only supported static, permanently registered panels with no `open`, `remove`, `rename`, or `close` callback, no document tab chrome or horizontal scrolling, and no separation between tool panels and document panes.
+- Expected: Dynamic closable document tabs on `kit::Dock` (`open`/`remove`/`rename`, `on_dock_close`, modified/detail/icon chrome, horizontal scrolling, and dragging documents to split editor groups while keeping the center panel as the empty view).
+- Smallest code: `src/dock_layout.c3` (`make_dock_base`, `load_dock_layout`) and `src/workspace.c3` (`render_document_pane`, `Workspace.dock_close_document`).
+- Workaround in qbed: removed (`render_editor_pane`, `render_tab_bar`, `tab_scroll` and `tab_bar_hovered` deleted; open files now live directly in `kit::Dock` as closable document tabs).
+- Fixed in qbui `1670329`: `Dock.open`, `Dock.remove`, `Dock.rename`, `DockPanel.modified`, `kit::on_dock_close`, scrolling document strips, editor-group splitting, center empty view, and `Dock.save`/`Dock.load` keeping split document groups when reopened before `load`.
 
 ### CommandPalette.open_items drops PaletteItem.icon
 

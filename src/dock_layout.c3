@@ -80,16 +80,27 @@ fn bool save_dock_layout(kit::Dock* dock, String file_path = "") {
 	};
 }
 
-<* Create a workspace `kit::Dock` with all panels registered, loaded from `saved_layout` or `DEFAULT_LAYOUT`. *>
-fn kit::Dock make_dock(String saved_layout = "") {
+<* Create a workspace `kit::Dock` with the center empty editor and tool panels registered, before loading a layout. *>
+fn kit::Dock make_dock_base() {
 	kit::Dock dock = kit::dock();
 	dock.add_center(PANEL_EDITOR);
 	dock.add(PANEL_FILES, "Files", qbui::icon(Lucide.FOLDER));
 	dock.add(PANEL_PROBLEMS, "Problems", qbui::icon(Lucide.TRIANGLE_ALERT));
 	dock.add(PANEL_OUTPUT, "Output", qbui::icon(Lucide.TERMINAL));
+	return dock;
+}
+
+<* Load `saved_layout` into `dock`, falling back to `DEFAULT_LAYOUT` when empty or invalid. *>
+fn void load_dock_layout(kit::Dock* dock, String saved_layout = "") {
 	if (!saved_layout.len || @catch(dock.load(saved_layout)) != (fault) { }) {
 		dock.load(DEFAULT_LAYOUT)!!;
 	}
+}
+
+<* Create a workspace `kit::Dock` with all panels registered, loaded from `saved_layout` or `DEFAULT_LAYOUT`. *>
+fn kit::Dock make_dock(String saved_layout = "") {
+	kit::Dock dock = make_dock_base();
+	load_dock_layout(&dock, saved_layout);
 	return dock;
 }
 

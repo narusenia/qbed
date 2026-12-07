@@ -506,16 +506,24 @@ fn kit::TextLook editor_look(Theme* t) {
 	};
 }
 
-<* Compact Zed-like dock look for theme `t`: tighter tab height, padding and smaller panel titles. *>
+<* Compact Zed-like dock look for theme `t`: tighter tab height, padding and smaller panel and document titles. *>
 fn headless::DockLook workspace_dock_look(Theme* t) {
 	headless::DockLook look = kit::dock_look(t);
 	look.strip.h = DOCK_TAB_HEIGHT;
+	look.document_strip.h = DOCK_TAB_HEIGHT;
+	look.document_strip.scroll_bar = { .width = 2, .color = t.muted.alpha(56) };
 	look.sheet_header.h = DOCK_TAB_HEIGHT;
 	look.label.px = t.space * 1.75f;
 	look.label.gap = t.space;
-	look.icon.w = t.font_size.sm;
+	look.document_label.pl = t.space * 2;
+	look.document_label.pr = t.space * 1.25f;
+	look.document_label.gap = t.space * 1.25f;
+	look.icon.w = t.font_size.sm + 1;
 	look.title.font_size = t.font_size.sm;
 	look.shown_title.font_size = t.font_size.sm;
+	look.detail.font_size = t.font_size.sm;
+	look.close_button.w = 16;
+	look.close_button.h = 16;
 	return look;
 }
 

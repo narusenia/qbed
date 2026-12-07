@@ -62,6 +62,18 @@ fn Element* find_text(Element* e, String target) {
 	return null;
 }
 
+fn Element* find_doc_tab_text(Element* e, String target) {
+	if (!e) return null;
+	if (e.text == target && e.parent && e.parent.parent && e.parent.parent.on && e.parent.parent.on.middle_click) {
+		return e;
+	}
+	for (Element* c = e.first_child; c; c = c.next) {
+		Element* found = find_doc_tab_text(c, target);
+		if (found) return found;
+	}
+	return null;
+}
+
 fn Element* find_text_containing(Element* e, String needle) {
 	if (!e) return null;
 	if (e.text.len && e.text.contains(needle)) return e;
@@ -336,7 +348,90 @@ fn void center_editor_rejects_middle_drop_and_cannot_be_hidden() {
 	test::eq(d.panels[files].group, files_group);
 	test::@check(d.panels[files].group != d.panels[editor].group);
 
-	// The center Editor panel cannot be hidden.
+	// Neither the center Editor panel nor an open document can be hidden.
+	int doc = ws.get(&app)!!.tabs[0].dock_panel;
 	d.set_hidden(editor, true);
-	test::@check(d.showing(editor));
+	d.set_hidden(doc, true);
+	test::@check(!d.panels[editor].hidden);
+	test::@check(d.showing(doc));
+}
+
+fn void dragging_a_document_tab_splits_editors_and_closing_last_shows_empty_view() {
+	@pool() {
+		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step8_dock_docs")!!;
+		if (path::exists(root)) (void)path::rmtree(root);
+		path::mkdir(root, recursive: true)!!;
+		defer (void)path::rmtree(root);
+
+		path::Path a = root.tappend("alpha.c3")!!;
+		path::Path b = root.tappend("beta.c3")!!;
+		file::save(a, "module alpha;\n")!!;
+		file::save(b, "module beta;\n")!!;
+
+		App app;
+		defer app.free();
+		WorkspaceHandle ws = qbed_dock_test::@open_dock_ws(&app, path: a, text: "module alpha;\n", root_dir: root);
+		Cx cx = { .app = &app, .entity = ws.index };
+		test::@check(ws.get(&app)!!.open_file(&cx, b));
+		qbed_dock_test::@step(&app);
+		(void)ws.get(&app)!!.dock.notify(&app);
+		qbed_dock_test::@step(&app);
+
+		// Drag beta.c3 tab onto the right quarter of the editor group to split editors side-by-side.
+		Element* beta_tab = qbed_dock_test::find_doc_tab_text(app.root_tree(), "beta.c3");
+		test::@check(beta_tab != null, "beta.c3 document tab should render in dock");
+		float sx = beta_tab.rect.x + beta_tab.rect.w / 2;
+		float sy = beta_tab.rect.y + beta_tab.rect.h / 2;
+		float dx = 940;
+		float dy = 260;
+
+		app.pointer({ .kind = POINTER_DOWN, .x = sx, .y = sy, .button = qbui::LEFT_BUTTON });
+		app.pointer({ .kind = POINTER_MOVE, .x = dx - 2, .y = dy });
+		qbed_dock_test::@step(&app);
+		app.pointer({ .kind = POINTER_MOVE, .x = dx, .y = dy });
+		qbed_dock_test::@step(&app);
+		app.pointer({ .kind = POINTER_UP, .x = dx, .y = dy, .button = qbui::LEFT_BUTTON });
+		qbed_dock_test::@step(&app);
+		(void)ws.get(&app)!!.dock.notify(&app);
+		qbed_dock_test::@step(&app);
+
+		// Both editors are now visible simultaneously in two separate dock groups.
+		kit::Dock* d = ws.get(&app)!!.dock.get(&app)!!;
+		int pa = ws.get(&app)!!.tabs[0].dock_panel;
+		int pb = ws.get(&app)!!.tabs[1].dock_panel;
+		test::@check(d.panels[pa].group != d.panels[pb].group, "alpha.c3 and beta.c3 should be in distinct groups");
+		Element* alpha_code = qbed_dock_test::find_text(app.root_tree(), "module alpha;");
+		Element* beta_code = qbed_dock_test::find_text(app.root_tree(), "module beta;");
+		test::@check(alpha_code != null && beta_code != null, "both split editors should be visible");
+		test::@check(alpha_code.rect.x < beta_code.rect.x, "alpha.c3 stays left of beta.c3");
+
+		// Clicking inside the left split editor activates alpha.c3.
+		float ax = alpha_code.rect.x + 10;
+		float ay = alpha_code.rect.y + alpha_code.rect.h / 2;
+		app.pointer({ .kind = POINTER_DOWN, .x = ax, .y = ay, .button = qbui::LEFT_BUTTON, .clicks = 1 });
+		app.pointer({ .kind = POINTER_UP, .x = ax, .y = ay, .button = qbui::LEFT_BUTTON });
+		qbed_dock_test::@step(&app);
+		test::eq(ws.get(&app)!!.active_path(), (String)a);
+
+		// Saving and loading with both documents reopened preserves the split editor groups.
+		String saved_split = d.save(tmem);
+		kit::Dock restored = qbed::make_dock_base();
+		defer restored.free();
+		int ra = restored.open((String)a, "alpha.c3", kit::file_icon("alpha.c3"));
+		int rb = restored.open((String)b, "beta.c3", kit::file_icon("beta.c3"));
+		qbed::load_dock_layout(&restored, saved_split);
+		test::@check(
+			restored.panels[ra].group != restored.panels[rb].group,
+			"saved layout should keep split document groups when files reopen before load"
+		);
+
+		// Closing both documents collapses the split and shows the center empty view.
+		qbed_dock_test::press_primary(&app, 'w');
+		test::eq(ws.get(&app)!!.tabs.len(), 1);
+		test::eq(ws.get(&app)!!.active_path(), (String)b);
+
+		qbed_dock_test::press_primary(&app, 'w');
+		test::eq(ws.get(&app)!!.tabs.len(), 0);
+		test::@check(qbed_dock_test::find_text(app.root_tree(), "New File") != null, "empty editor view should show");
+	};
 }
