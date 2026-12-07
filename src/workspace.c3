@@ -427,7 +427,7 @@ fn void Workspace.cancel_pending(&self, Cx* cx) {
 <* Forward an editor editing action from a menu item to the active code editor. *>
 fn void Workspace.edit(&self, Cx* cx, kit::EditorAction action) {
 	if (self.pending != NONE) return;
-	// shortcut: qbui gap Menu bar intercepts chords before focused elements and swallows disabled items, remove when qbui has it
+	// On macOS, native OS Edit menus take their chords before the focused TextField, so forward them to the palette.
 	if (self.palette_open(cx)) {
 		forward_edit_to_palette_input(self, cx, action);
 		return;

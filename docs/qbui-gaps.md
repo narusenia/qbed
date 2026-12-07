@@ -24,6 +24,8 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 
 ## Open
 
+## Fixed
+
 ### Menu bar intercepts chords before focused elements and swallows disabled items
 
 - Step: 3
@@ -31,9 +33,8 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 - Got: `App.key` (`qbui_core` `src/input.c3:534`) runs `menu_key` before element key handlers (contrary to `docs/reference/elements.md:153`, which says the App runs a menu item when no element took the key), and `menu_key` (`qbui_core` `src/menu.c3:136-147`) returns `true` for every matching chord even when `item.disabled` is `true`. As a result, disabling `Edit` menu items while a modal is open swallows `primary+a/c/x/v/z` before `TextField` can handle them, and leaving them enabled dispatches them to the menu handler (targeting the background `Editor`) instead of the focused `TextField`.
 - Expected: Key events should be offered to the focused element (especially inside a `PopupSide.COVER` modal) before falling through to `menu_key`, or disabled menu items should not consume the key event.
 - Smallest code: `qbui_core` `src/input.c3:533-534` and `src/menu.c3:136-147`; `src/workspace.c3` (`Workspace.edit` / `forward_edit_to_palette_input`).
-- Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (`Workspace.edit`); `Edit` menu items remain enabled while the command palette is open and `Workspace.edit` forwards `UNDO`/`REDO`/`CUT`/`COPY`/`PASTE`/`SELECT_ALL` to `palette.input`.
-
-## Fixed
+- Workaround in qbed: `shortcut:` removed; `Workspace.edit` keeps forwarding `Edit` menu actions to `palette.input` for macOS native menus, where the OS takes menu chords first.
+- Fixed in qbui f543f3d (`fix/menu-keys-after-focused-element`): `App.key` offers a chord to the focused element first and runs the menu item only when no handler took it, and disabled menu items take no key.
 
 ### No window minimize or maximize API
 
