@@ -10,10 +10,11 @@ qbed stays a local repository until every step below is done; then it is publish
 | 4 | Done | Syntax colors with tree-sitter for C3, Markdown, JSON and TOML, built by a c3ro recipe | qbed's and qbui's sources are colored correctly, block comments included |
 | 5 | Done | C3 language server: diagnostics, completion, go to definition, hover | Errors show in the gutter as c3c reports them, and go to definition jumps across files |
 | 6 | Done | Docking by drag of the panels, once qbui has it | The layout is restored at the next launch |
+| 7 | Done | Settings files: user-editable JSONC `themes.json` and `keymap.json` under the OS config folder, C3 constants as defaults, non-crashing error reporting, and live reload on change | Editing `themes.json` or `keymap.json` updates themes, syntax colors and key bindings live without crashing on bad files |
 
 ## Look
 
-- qbed's own light and dark themes and its keymap are C3 constants at first; settings files come after step 6.
+- qbed's light and dark themes (including syntax palettes) and its keymap load from JSONC settings files (`themes.json` and `keymap.json`) in the OS config folder, with the C3 constants as defaults when a file or key is missing (see `docs/adr/0001-settings-files.md`).
 - The look is Zed-like: dense, quiet colors, thin borders, one accent color.
 
 ## Notes
