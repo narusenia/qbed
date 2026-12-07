@@ -1,7 +1,7 @@
 // Multi-tab workspace view: custom title bar, collapsible file tree sidebar, tab strip, code editors,
 // menus, status bar, and unsaved-changes confirmation.
 module qbed;
-import qbed::logging, qbed::syntax, qbui, qbui::kit, qbui::entity, rope, std::collections::list, std::io::file, std::io::path, std::os::env;
+import kit_candidates::lsp, qbed::logging, qbed::syntax, qbui, qbui::kit, qbui::entity, rope, std::collections::list, std::io::file, std::io::path, std::os::env;
 
 <* Height of the top tab strip, custom title bar and matching sidebar header, in logical pixels. *>
 const float TAB_BAR_HEIGHT = kit::TAB_STRIP_HEIGHT;
@@ -29,11 +29,17 @@ struct CaretPosition {
 	sz column;
 }
 
-<* Heap-owned per-tab syntax state passed to `kit::Editor.highlight_data` and `rope::Buffer.change_data`. *>
+<* Heap-owned per-tab syntax and LSP state passed to `kit::Editor.highlight_data` and `rope::Buffer.change_data`. *>
 struct TabSyntax {
 	syntax::SyntaxEngine* engine;
 	syntax::SyntaxTree tree;
 	rope::Buffer* buffer;
+	List{lsp::Diagnostic} diagnostics; // owned diagnostics for gutter and text underlines
+	bool lsp_opened; // true after textDocument/didOpen was sent to the active server
+	long lsp_version; // monotonic LSP document version
+	bool lsp_dirty; // buffer changed since last didChange
+	bool pending_reveal; // reveal caret on next render once rows are measured
+	bool keymap_suppressed; // UP/DOWN/ENTER/TAB temporarily removed while LSP completion is open
 }
 
 <* One open file (or untitled buffer) represented as a tab in a workspace. *>
@@ -66,6 +72,7 @@ struct Workspace {
 	PendingAction pending; // non-NONE while the unsaved-changes dialog is showing
 	ulong pending_tab; // id of the tab currently being confirmed
 	bool follows_system_theme; // true until the user picks light or dark explicitly
+	LspState lsp; // C3 language server session, cached diagnostics and popups
 }
 
 <*
@@ -77,7 +84,8 @@ fn entity::Handle{Workspace} create_workspace(
 	FontId font = 0,
 	String path = "",
 	String text = "",
-	String root_dir = ""
+	String root_dir = "",
+	bool enable_lsp = true
 ) {
 	kit::Split split = kit::split(SIDEBAR_WIDTH, min: 150, min_other: 280);
 	split.skin = &workspace_split_skin;
@@ -100,6 +108,7 @@ fn entity::Handle{Workspace} create_workspace(
 	ws.tabs.init(mem);
 	ws.palette_commands.init(mem);
 	ws.palette_files.init(mem);
+	ws.lsp.init(enable_lsp);
 	ws.syntax = alloc::new(mem, syntax::SyntaxEngine);
 	ws.syntax.init(mem);
 	if (root_dir.len) replace_string(&ws.root_dir, root_dir);
@@ -110,8 +119,9 @@ fn entity::Handle{Workspace} create_workspace(
 	return entity::create(app, ws);
 }
 
-<* Free the workspace's owned strings, syntax engine and tab list. *>
+<* Free the workspace's owned strings, syntax engine, LSP session and tab list. *>
 fn void Workspace.free(&self) {
+	self.lsp.free();
 	foreach (&tab : self.tabs) {
 		if (tab.path.ptr) tab.path.free(mem);
 		free_tab_syntax(tab.syntax);
@@ -229,6 +239,8 @@ fn void Workspace.new_file(&self, Cx* cx) {
 *>
 fn bool Workspace.open_file(&self, Cx* cx, String path) {
 	if (self.pending != NONE) return false;
+	close_lsp_completion(self, cx);
+	close_lsp_hover(self);
 	@pool() {
 		String target = normalized_path(path);
 		sz existing = find_tab_by_path(self, target);
@@ -262,6 +274,7 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 			self.tabs.push(make_tab(self, cx.app, target, (String)data));
 			self.active = self.tabs.len() - 1;
 		}
+		lsp_tab_opened(self, cx, &self.tabs[self.active]);
 		sync_tree_active(self, cx);
 		self.set_status("");
 		logging::info("opened %s", target);
@@ -282,6 +295,10 @@ fn void Workspace.open_tree_selection(&self, Cx* cx) {
 <* Switch to the tab at `index` and focus its editor. *>
 fn void Workspace.select_tab(&self, Cx* cx, usz index) {
 	if (self.pending != NONE || index >= (usz)self.tabs.len()) return;
+	if ((sz)index != self.active) {
+		close_lsp_completion(self, cx);
+		close_lsp_hover(self);
+	}
 	self.active = (sz)index;
 	sync_tree_active(self, cx);
 	cx.focus(self.tabs[self.active].editor);
@@ -314,6 +331,7 @@ fn bool Workspace.open_folder(&self, Cx* cx, String dir) {
 			return false;
 		}
 		replace_string(&self.root_dir, target);
+		lsp_restart_for_root(self, cx);
 		self.sidebar.@change(cx ; kit::Split* s) {
 			s.collapsed = false;
 		};
@@ -568,6 +586,10 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case COPY: self.edit(cx, kit::EditorAction.COPY);
 		case PASTE: self.edit(cx, kit::EditorAction.PASTE);
 		case SELECT_ALL: self.edit(cx, kit::EditorAction.SELECT_ALL);
+		case TRIGGER_COMPLETION: self.trigger_completion(cx);
+		case GO_TO_DEFINITION: self.go_to_definition(cx);
+		case SHOW_HOVER: self.show_hover(cx);
+		case NEXT_DIAGNOSTIC: self.next_diagnostic(cx);
 		case COMMAND_PALETTE: self.open_command_palette(cx);
 		case TOGGLE_SIDEBAR: self.toggle_sidebar(cx);
 		case TOGGLE_WRAP: self.toggle_wrap(cx);
@@ -611,15 +633,35 @@ fn void Workspace.follow_system_theme(&self, Cx* cx) {
 	cx.app.follow_system_theme(LIGHT_THEME, DARK_THEME);
 }
 
-<* Clear any transient status message once the user edits the active buffer. *>
+<* React to user edits in the active editor: clear transient status and notify the LSP session. *>
 fn void Workspace.editor_changed(&self, Cx* cx) {
-	if (!self.status.len) return cx.skip_render();
-	self.set_status("");
+	Tab* active = self.active_tab();
+	bool had_status = self.status.len > 0;
+	if (had_status) self.set_status("");
+	if (active) lsp_on_editor_changed(self, cx, active);
+	if (!had_status && !self.lsp.completion.open && !self.lsp.hover.open) cx.skip_render();
 }
 
 <* Open the editor context menu at the pointer. *>
 fn void Workspace.context_menu(&self, Cx* cx) {
 	if (self.pending != NONE || self.active < 0) return;
+	Tab* active = self.active_tab();
+	if (active && is_lsp_tab(active)) {
+		cx.show_menu(
+			{
+				{ .label = "Go to Definition", .on = cx.on_click(&Workspace.go_to_definition) },
+				{ .label = "Show Hover", .on = cx.on_click(&Workspace.show_hover) },
+				{ .label = "Trigger Completion", .on = cx.on_click(&Workspace.trigger_completion) },
+				{ },
+				{ .label = "Cut", .on = cx.on_click(&Workspace.edit, kit::EditorAction.CUT) },
+				{ .label = "Copy", .on = cx.on_click(&Workspace.edit, kit::EditorAction.COPY) },
+				{ .label = "Paste", .on = cx.on_click(&Workspace.edit, kit::EditorAction.PASTE) },
+				{ },
+				{ .label = "Select All", .on = cx.on_click(&Workspace.edit, kit::EditorAction.SELECT_ALL) },
+			}
+		);
+		return;
+	}
 	cx.show_menu(
 		{
 			{ .label = "Cut", .on = cx.on_click(&Workspace.edit, kit::EditorAction.CUT) },
@@ -645,6 +687,12 @@ fn void Workspace.render(&self, Cx* cx) {
 	Tab* active = self.active_tab();
 	kit::Editor* active_ed = active ? active.editor.get(cx)!! : null;
 	bool active_modified = active_ed ? active_ed.modified() : false;
+	lsp_ensure_started(self, cx);
+	if (active && active_ed && active.syntax.pending_reveal && active_ed.row_height > 0
+		&& active_ed.rows.len() == active_ed.buffer.text.line_count()) {
+		reveal_editor_caret(active_ed, cx);
+		active.syntax.pending_reveal = false;
+	}
 
 	if (self.pending != NONE) {
 		sz idx = find_tab_by_id(self, self.pending_tab);
@@ -703,6 +751,7 @@ fn Tab make_tab(Workspace* self, App* app, String path, String text) @private {
 	TabSyntax* state = alloc::new(mem, TabSyntax, { .engine = self.syntax, .buffer = &ed.buffer });
 	state.tree.init(mem, syntax::language_for_path(path));
 	state.tree.parse(self.syntax, text);
+	state.diagnostics.init(mem);
 
 	ed.highlight = &workspace_editor_highlight;
 	ed.highlight_data = state;
@@ -710,16 +759,20 @@ fn Tab make_tab(Workspace* self, App* app, String path, String text) @private {
 	ed.buffer.change_data = state;
 
 	ulong id = self.next_tab_id++;
-	return {
+	Tab tab = {
 		.id = id,
 		.editor = editor_handle,
 		.path = path.len ? path.copy(mem) : (String) { },
 		.syntax = state,
 	};
+	lsp_configure_tab_editor(&tab, ed, self.lsp.enabled);
+	return tab;
 }
 
 fn void free_tab_syntax(TabSyntax* state) @private {
 	if (!state) return;
+	foreach (&d : state.diagnostics) d.free(mem);
+	state.diagnostics.free();
 	state.tree.free();
 	alloc::free(mem, state);
 }
@@ -787,6 +840,7 @@ fn bool save_tab_to(Workspace* self, Cx* cx, sz index, String path) @private {
 	};
 	e.mark_saved();
 	(void)tab.editor.notify(cx);
+	lsp_tab_saved(self, cx, tab);
 	if (index == self.active) sync_tree_active(self, cx);
 	self.set_status("Saved");
 	logging::info("saved %s", tab.path);
@@ -815,6 +869,7 @@ fn bool write_tab(Workspace* self, Cx* cx, sz index, bool ask) @private {
 
 fn void remove_tab(Workspace* self, Cx* cx, sz index) @private {
 	Tab tab = self.tabs[index];
+	lsp_tab_closed(self, cx, &tab);
 	if (tab.path.ptr) tab.path.free(mem);
 	if (try ed = tab.editor.get(cx)) {
 		ed.highlight = null;
@@ -993,8 +1048,24 @@ fn void render_editor_pane(Workspace* self, Cx* cx, Theme* t, Tab* active, bool 
 		render_tab_bar(self, cx, t, sidebar_open);
 		cx.box({ .h = 1, .bg = t.border });
 		if (active) {
-			cx.@div({ .flex = COLUMN, .grow = 1 }, cx.on_right_click(&Workspace.context_menu)) {
-				cx.view(active.editor);
+			kit::Editor* ed = active.editor.get(cx)!!;
+			cx.@div({ .flex = ROW, .grow = 1, .bg = t.background }) {
+				render_diagnostic_gutter(self, cx, t, active, ed);
+				cx.@div(
+					{ .flex = COLUMN, .grow = 1 },
+					cx.on_right_click(&Workspace.context_menu),
+					cx.on_key("ctrl+space", &Workspace.trigger_completion),
+					cx.on_key("f12", &Workspace.go_to_definition),
+					cx.on_key("f8", &Workspace.next_diagnostic),
+					cx.on_key("up", &Workspace.completion_step, -1),
+					cx.on_key("down", &Workspace.completion_step, 1),
+					cx.on_key("enter", &Workspace.completion_accept_selected),
+					cx.on_key("tab", &Workspace.completion_accept_selected)
+				) {
+					cx.view(active.editor);
+					render_lsp_completion_popup(self, cx, t, active, ed);
+					render_lsp_hover_popup(self, cx, t, active, ed);
+				};
 			};
 		} else {
 			render_empty_editor(self, cx, t);
@@ -1086,9 +1157,57 @@ fn void render_status_bar(Workspace* self, Cx* cx, Tab* active, kit::Editor* e, 
 						.nowrap = true,
 					}
 				);
+			} else if (active && e) {
+				CaretPosition pos = caret_position(e);
+				lsp::Diagnostic* line_diag = first_diagnostic_on_line(active, pos.line - 1);
+				if (line_diag && line_diag.message.len) {
+					cx.text(
+						line_diag.message,
+						{
+							.color = diagnostic_color(t, line_diag.severity),
+							.font_size = t.font_size.sm,
+							.ellipsis = true,
+						}
+					);
+				}
 			}
 		};
 		cx.@div({ .flex = ROW, .align = CENTER, .gap = t.space * 2 }) {
+			if (active) {
+				DiagnosticCounts counts = tab_diagnostic_counts(active);
+				if (counts.errors > 0 || counts.warnings > 0) {
+					cx.@div(
+						{
+							.flex = ROW,
+							.align = CENTER,
+							.gap = t.space * 1.5f,
+							.px = t.space * 1.5f,
+							.py = t.space / 2,
+							.rounded = t.radius.sm,
+							.hover = { .bg = t.hover },
+							.cursor = POINTER,
+						},
+						cx.on_click(&Workspace.next_diagnostic)
+					) {
+						if (counts.errors > 0) {
+							cx.icon(Lucide.CIRCLE_X, { .w = 12, .color = t.danger });
+							cx.textf(
+								"%d",
+								counts.errors,
+								style: { .color = t.danger, .font_size = t.font_size.sm, .nowrap = true }
+							);
+						}
+						if (counts.warnings > 0) {
+							cx.icon(Lucide.TRIANGLE_ALERT, { .w = 12, .color = t.warning });
+							cx.textf(
+								"%d",
+								counts.warnings,
+								style: { .color = t.warning, .font_size = t.font_size.sm, .nowrap = true }
+							);
+						}
+					};
+				}
+			}
 			if (e) {
 				CaretPosition pos = caret_position(e);
 				if (e.selections.len() > 1) {
@@ -1155,16 +1274,20 @@ fn void workspace_buffer_changed(void* data, rope::Buffer* buffer, rope::Change 
 	TabSyntax* state = data;
 	if (!state) return;
 	state.tree.apply_edit(change);
+	state.lsp_dirty = true;
 }
 
 fn void workspace_editor_highlight(void* data, Theme* theme, sz row, String line, List{TextRun}* runs) @private {
 	TabSyntax* state = data;
-	if (!state || !state.engine || !state.buffer || state.tree.language == PLAIN) return;
-	if (state.tree.dirty) {
-		@pool() {
-			state.tree.reparse(state.engine, state.buffer.text.to_string(tmem));
-		};
+	if (!state || !state.engine || !state.buffer) return;
+	if (state.tree.language != PLAIN) {
+		if (state.tree.dirty) {
+			@pool() {
+				state.tree.reparse(state.engine, state.buffer.text.to_string(tmem));
+			};
+		}
+		syntax::SyntaxPalette palette = syntax_palette(theme);
+		state.tree.highlight_line(state.engine, &state.buffer.text, row, &palette, runs);
 	}
-	syntax::SyntaxPalette palette = syntax_palette(theme);
-	state.tree.highlight_line(state.engine, &state.buffer.text, row, &palette, runs);
+	overlay_diagnostic_runs(&state.diagnostics, theme, row, line, runs);
 }

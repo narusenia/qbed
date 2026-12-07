@@ -19,7 +19,7 @@ macro WorkspaceHandle @open_ws(App* app, String path = "", String text = "") {
 	foreach (name : SYNTAX_TEST_FONTS) {
 		if (@ok(app.load_system_font(name))) break;
 	}
-	WorkspaceHandle ws = qbed::create_workspace(app, path: path, text: text);
+	WorkspaceHandle ws = qbed::create_workspace(app, path: path, text: text, enable_lsp: false);
 	app.set_root(ws);
 	entity::Handle{kit::Editor} ed = ws.get(app)!!.active_editor();
 	if (ed.generation) app.set_focus(ed.index, ed.generation);

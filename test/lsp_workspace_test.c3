@@ -1,0 +1,265 @@
+module qbed_lsp_test;
+import kit_candidates::lsp, qbed, qbui, qbui::entity, qbui::kit, rope, std::io::file, std::io::path, std::os::env, std::thread, std::time;
+
+alias WorkspaceHandle = entity::Handle{qbed::Workspace};
+
+const String[*] LSP_TEST_FONTS = { "Menlo", "Helvetica", "DejaVu Sans Mono", "DejaVu Sans", "Consolas", "Segoe UI" };
+
+macro void @step_lsp(App* app) {
+	app.frame();
+	@pool() {
+		Element* root = app.root_tree();
+		if (root) qbui::layout(root, 1000, 640, tmem, &app.fonts);
+	};
+}
+
+macro WorkspaceHandle @open_lsp_ws(App* app, String path = "", String text = "", String root_dir = "") {
+	app.init(mem);
+	app.set_theme(qbed::DARK_THEME, (Duration)0);
+	foreach (name : LSP_TEST_FONTS) {
+		if (@ok(app.load_system_font(name))) break;
+	}
+	WorkspaceHandle ws = qbed::create_workspace(app, path: path, text: text, root_dir: root_dir, enable_lsp: true);
+	app.set_root(ws);
+	entity::Handle{kit::Editor} ed = ws.get(app)!!.active_editor();
+	if (ed.generation) app.set_focus(ed.index, ed.generation);
+	@step_lsp(app);
+	return ws;
+}
+
+fn sz poll_once(App* app, WorkspaceHandle ws) {
+	Cx cx = { .app = app, .entity = ws.index };
+	sz n = ws.get(app)!!.poll_lsp(&cx);
+	if (n > 0) (void)ws.notify(app);
+	@step_lsp(app);
+	return n;
+}
+
+fn bool wait_for_lsp_ready(App* app, WorkspaceHandle ws) {
+	for (int i = 0; i < 150; i++) {
+		poll_once(app, ws);
+		qbed::Workspace* w = ws.get(app)!!;
+		if (w.lsp.client && w.lsp.client.is_ready()) return true;
+		if (w.lsp.start_failed) return false;
+		thread::sleep_ms(20);
+	}
+	return false;
+}
+
+fn void press_key(App* app, Key key, Modifiers mods = { }) {
+	app.key({ .kind = KEY_DOWN, .key = key, .mods = mods });
+	app.key({ .kind = KEY_UP, .key = key, .mods = mods });
+	@step_lsp(app);
+}
+
+fn Element* find_text_containing(Element* e, String needle) {
+	if (!e) return null;
+	if (e.text.len && e.text.contains(needle)) return e;
+	for (Element* c = e.first_child; c; c = c.next) {
+		Element* found = find_text_containing(c, needle);
+		if (found) return found;
+	}
+	return null;
+}
+
+fn Element* find_underlined_line(Element* e, String needle) {
+	if (!e) return null;
+	if (e.text.contains(needle) && e.runs.len > 0) {
+		foreach (r : e.runs) {
+			if (r.underline && r.background.a > 0) return e;
+		}
+	}
+	for (Element* c = e.first_child; c; c = c.next) {
+		Element* found = find_underlined_line(c, needle);
+		if (found) return found;
+	}
+	return null;
+}
+
+fn bool has_gutter_icon(Element* e) {
+	if (!e) return false;
+	if (e.icon && e.rect.w > 0 && e.rect.w <= qbed::DIAGNOSTIC_GUTTER_WIDTH) return true;
+	for (Element* c = e.first_child; c; c = c.next) {
+		if (has_gutter_icon(c)) return true;
+	}
+	return false;
+}
+
+module qbed_lsp_test @test;
+import kit_candidates::lsp, qbed, qbui, qbui::entity, qbui::kit, rope, std::io::file, std::io::path, std::os::env, std::thread;
+
+fn void lsp_position_and_canonical_key_helpers_round_trip() {
+	rope::Buffer buf = rope::buffer(mem, "fn a()\n\u3042\U0001F600x\nend");
+	defer buf.free();
+
+	// Line 1: 'あ' (1 UTF-16, 3 bytes), emoji (2 UTF-16, 4 bytes), 'x' (1 UTF-16, 1 byte)
+	sz off = qbed::lsp_position_to_offset(&buf.text, { 1, 3 });
+	test::eq(off, 7 + 7); // 7 bytes on line 0 + 3 + 4 bytes on line 1
+	lsp::Position pos = qbed::offset_to_lsp_position(&buf.text, off);
+	test::eq(pos.line, 1);
+	test::eq(pos.character, 3);
+
+	String k1 = qbed::canonical_file_key(mem, `/tmp/Foo\Bar.c3`);
+	defer k1.free(mem);
+	String k2 = qbed::canonical_file_key(mem, `/private/tmp/foo/bar.c3/`);
+	defer k2.free(mem);
+	$if env::DARWIN:
+		test::eq(k1, k2);
+	$endif
+}
+
+fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_definition() {
+	@pool() {
+		path::Path base = path::temp_directory(tmem)!!;
+		path::Path root = base.tappend("qbed_step5_ws_lsp_test")!!;
+		if (path::exists(root)) (void)path::rmtree(root);
+		(void)path::mkdir(root, recursive: true);
+		defer (void)path::rmtree(root);
+
+		path::Path src_dir = root.tappend("src")!!;
+		(void)path::mkdir(src_dir, recursive: true);
+		String proj = `{"langrev":"1","version":"0.1.0","sources":["src/**"],"targets":{"demo":{"type":"executable"}}}`;
+		file::save(root.tappend("project.json")!!, proj)!!;
+
+		path::Path helper_path = src_dir.tappend("helper.c3")!!;
+		String helper_code = "module demo;\n\n<* Adds one to n. *>\nfn int add_one(int n) => n + 1;\n";
+		file::save(helper_path, helper_code)!!;
+
+		path::Path main_path = src_dir.tappend("main.c3")!!;
+		String main_code = "module demo;\n\nfn int main() {\n\treturn add_one(41);\n}\n";
+		file::save(main_path, main_code)!!;
+
+		App app;
+		defer app.free();
+		WorkspaceHandle ws = qbed_lsp_test::@open_lsp_ws(&app, path: main_path, text: main_code, root_dir: root);
+
+		if (!qbed_lsp_test::wait_for_lsp_ready(&app, ws)) return; // skip cleanly if ccu-lsp is not on PATH
+
+		// 1. Hover at `add_one` (line 3, col 10) via primary+k.
+		{
+			kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
+			sz off = qbed::lsp_position_to_offset(&ed.buffer.text, { 3, 10 });
+			ed.set_caret(off);
+			(void)ws.get(&app)!!.active_editor().notify(&app);
+			qbed_lsp_test::@step_lsp(&app);
+
+			qbed_lsp_test::press_key(&app, (Key)'k', { .cmd = env::DARWIN, .ctrl = !env::DARWIN });
+			bool got_hover = false;
+			for (int i = 0; i < 120 && !got_hover; i++) {
+				qbed_lsp_test::poll_once(&app, ws);
+				if (ws.get(&app)!!.lsp.hover.open) got_hover = true;
+				if (!got_hover) thread::sleep_ms(20);
+			}
+			test::@check(got_hover, "hover popup did not open");
+			test::@check(ws.get(&app)!!.lsp.hover.contents.contains("add_one"));
+			test::@check(qbed_lsp_test::find_text_containing(app.root_tree(), "Adds one to n.") != null);
+
+			// Escape dismisses hover.
+			qbed_lsp_test::press_key(&app, ESCAPE);
+			test::@check(!ws.get(&app)!!.lsp.hover.open);
+		}
+
+		// 2. Go to definition across files via F12 (jumps from main.c3 to helper.c3 line 3).
+		{
+			qbed_lsp_test::press_key(&app, F12);
+			bool jumped = false;
+			for (int i = 0; i < 120 && !jumped; i++) {
+				qbed_lsp_test::poll_once(&app, ws);
+				if (ws.get(&app)!!.active_path().ends_with("helper.c3")) jumped = true;
+				if (!jumped) thread::sleep_ms(20);
+			}
+			test::@check(jumped, "F12 go to definition did not jump to helper.c3");
+			qbed::CaretPosition caret = qbed::caret_position(ws.get(&app)!!.active_editor().get(&app)!!);
+			test::eq(caret.line, 4); // 1-based line 4 == 0-based line 3 (`fn int add_one`)
+		}
+
+		// Switch back to main.c3 (tab 0).
+		{
+			Cx cx = { .app = &app, .entity = ws.index };
+			ws.get(&app)!!.select_tab(&cx, 0);
+			qbed_lsp_test::@step_lsp(&app);
+			test::@check(ws.get(&app)!!.active_path().ends_with("main.c3"));
+		}
+
+		// 3. Completion via Ctrl+Space and acceptance via Enter.
+		{
+			kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
+			ed.set_text("module demo;\n\nfn int main() {\n\treturn add_\n}\n");
+			sz off = qbed::lsp_position_to_offset(&ed.buffer.text, { 3, 12 });
+			ed.set_caret(off);
+			(void)ws.get(&app)!!.active_editor().notify(&app);
+			qbed_lsp_test::@step_lsp(&app);
+
+			qbed_lsp_test::press_key(&app, SPACE, { .ctrl = true });
+			bool got_comp = false;
+			for (int i = 0; i < 120 && !got_comp; i++) {
+				qbed_lsp_test::poll_once(&app, ws);
+				if (ws.get(&app)!!.lsp.completion.open) got_comp = true;
+				if (!got_comp) thread::sleep_ms(20);
+			}
+			test::@check(got_comp, "completion popup did not open");
+			test::@check(qbed_lsp_test::find_text_containing(app.root_tree(), "add_one") != null);
+
+			// Select `add_one` if not already row 0, then press Enter to accept.
+			qbed::LspCompletion* comp = &ws.get(&app)!!.lsp.completion;
+			foreach (i, item_idx : comp.filtered) {
+				if (comp.items[item_idx].label == "add_one") {
+					comp.selected = i;
+					break;
+				}
+			}
+			qbed_lsp_test::press_key(&app, ENTER);
+			test::@check(!ws.get(&app)!!.lsp.completion.open);
+			String updated = ws.get(&app)!!.active_editor().get(&app)!!.text(tmem);
+			test::@check(updated.contains("return add_one"), "completion acceptance did not insert add_one");
+		}
+
+		// 4. Diagnostics in gutter + underlined text + F8 navigation after saving a c3c error.
+		{
+			kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
+			ed.set_text("module demo;\n\nfn int main() {\n\tint x = \"bad\";\n\treturn x;\n}\n");
+			(void)ws.get(&app)!!.active_editor().notify(&app);
+			qbed_lsp_test::@step_lsp(&app);
+
+			// Save triggers ccu-lsp c3c check.
+			qbed_lsp_test::press_key(&app, (Key)'s', { .cmd = env::DARWIN, .ctrl = !env::DARWIN });
+			bool got_diag = false;
+			for (int i = 0; i < 200 && !got_diag; i++) {
+				qbed_lsp_test::poll_once(&app, ws);
+				qbed::Tab* tab = ws.get(&app)!!.active_tab();
+				if (tab && tab.syntax && tab.syntax.diagnostics.len() > 0) got_diag = true;
+				if (!got_diag) thread::sleep_ms(25);
+			}
+			test::@check(got_diag, "expected c3c diagnostic in active tab after save");
+
+			qbed::Tab* tab = ws.get(&app)!!.active_tab();
+			test::eq(tab.syntax.diagnostics[0].severity, lsp::DiagnosticSeverity.ERROR);
+			test::eq(tab.syntax.diagnostics[0].range.start.line, 3);
+			test::@check(qbed_lsp_test::has_gutter_icon(app.root_tree()), "diagnostic gutter icon not rendered");
+
+			Element* bad_line = qbed_lsp_test::find_underlined_line(app.root_tree(), `int x = "bad";`);
+			test::@check(bad_line != null, "diagnostic underline run not rendered on error line");
+			test::@check(qbui::is_sorted(bad_line.runs), "diagnostic overlay broke TextRun sort order");
+
+			// F8 jumps to the diagnostic and displays its message in the status bar.
+			qbed_lsp_test::press_key(&app, F8);
+			qbed::CaretPosition caret = qbed::caret_position(ws.get(&app)!!.active_editor().get(&app)!!);
+			test::eq(caret.line, 4);
+			test::@check(ws.get(&app)!!.status.len > 0);
+			test::@check(ws.get(&app)!!.status_error);
+
+			// Fixing the error and saving clears the diagnostics.
+			ed.set_text(main_code);
+			(void)ws.get(&app)!!.active_editor().notify(&app);
+			qbed_lsp_test::@step_lsp(&app);
+			qbed_lsp_test::press_key(&app, (Key)'s', { .cmd = env::DARWIN, .ctrl = !env::DARWIN });
+			bool cleared = false;
+			for (int i = 0; i < 200 && !cleared; i++) {
+				qbed_lsp_test::poll_once(&app, ws);
+				if (ws.get(&app)!!.active_tab().syntax.diagnostics.len() == 0) cleared = true;
+				if (!cleared) thread::sleep_ms(25);
+			}
+			test::@check(cleared, "diagnostics did not clear after fixing and saving");
+		}
+	};
+}
