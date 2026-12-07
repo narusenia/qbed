@@ -73,13 +73,29 @@ fn Element* find_underlined_line(Element* e, String needle) {
 	return null;
 }
 
-fn bool has_gutter_icon(Element* e) {
-	if (!e) return false;
-	if (e.icon && e.rect.w > 0 && e.rect.w <= qbed::DIAGNOSTIC_GUTTER_WIDTH) return true;
+fn Element* find_exact_text(Element* e, String text) {
+	if (!e) return null;
+	if (e.text == text) return e;
 	for (Element* c = e.first_child; c; c = c.next) {
-		if (has_gutter_icon(c)) return true;
+		Element* found = find_exact_text(c, text);
+		if (found) return found;
 	}
-	return false;
+	return null;
+}
+
+fn Element* find_gutter_icon_on_row(Element* e, Element* line_number, float row_height) {
+	if (!e || !line_number) return null;
+	if (e.icon && e.rect.w > 0 && e.rect.w <= qbed::DIAGNOSTIC_GUTTER_WIDTH
+		&& e.rect.x + e.rect.w <= line_number.rect.x + 1
+		&& e.rect.y >= line_number.rect.y - 2
+		&& e.rect.y < line_number.rect.y + row_height) {
+		return e;
+	}
+	for (Element* c = e.first_child; c; c = c.next) {
+		Element* found = find_gutter_icon_on_row(c, line_number, row_height);
+		if (found) return found;
+	}
+	return null;
 }
 
 module qbed_lsp_test @test;
@@ -253,7 +269,10 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			qbed::Tab* tab = ws.get(&app)!!.active_tab();
 			test::eq(tab.syntax.diagnostics[0].severity, lsp::DiagnosticSeverity.ERROR);
 			test::eq(tab.syntax.diagnostics[0].range.start.line, 3);
-			test::@check(qbed_lsp_test::has_gutter_icon(app.root_tree()), "diagnostic gutter icon not rendered");
+			Element* line_num = qbed_lsp_test::find_exact_text(app.root_tree(), "4");
+			test::@check(line_num != null, "line number 4 not found in editor gutter");
+			Element* gutter_icon = qbed_lsp_test::find_gutter_icon_on_row(app.root_tree(), line_num, ed.row_height);
+			test::@check(gutter_icon != null, "diagnostic gutter icon not rendered left of line number 4");
 
 			Element* bad_line = qbed_lsp_test::find_underlined_line(app.root_tree(), `int x = "bad";`);
 			test::@check(bad_line != null, "diagnostic underline run not rendered on error line");

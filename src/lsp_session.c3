@@ -6,7 +6,7 @@ import kit_candidates::lsp, qbed::logging, qbed::syntax, qbui, qbui::entity, qbu
 <* Debounce delay before sending `textDocument/didChange` after typing. *>
 const Duration LSP_SYNC_DEBOUNCE = qbui::ms(150);
 
-<* Width of the diagnostic gutter strip rendered beside the code editor, in logical pixels. *>
+<* Width of the editor's diagnostic marker column, in logical pixels. *>
 const float DIAGNOSTIC_GUTTER_WIDTH = 18;
 
 <* Kind of asynchronous message delivered to `Workspace.update`. *>
@@ -313,11 +313,16 @@ fn DiagnosticCounts tab_diagnostic_counts(Tab* tab) {
 	return counts;
 }
 
-<* Return the first diagnostic on `line` (0-based) in `tab`, or null when none exists. *>
+<* Return the highest-severity diagnostic covering `line` (0-based) in `tab`, or null when none exists. *>
 fn lsp::Diagnostic* first_diagnostic_on_line(Tab* tab, sz line) {
 	if (!tab || !tab.syntax) return null;
+	return first_diagnostic_in_list(&tab.syntax.diagnostics, line);
+}
+
+fn lsp::Diagnostic* first_diagnostic_in_list(List{lsp::Diagnostic}* diags, sz line) @private {
+	if (!diags) return null;
 	lsp::Diagnostic* best = null;
-	foreach (&d : tab.syntax.diagnostics) {
+	foreach (&d : *diags) {
 		if (d.range.start.line <= line && line <= d.range.end.line) {
 			if (!best || d.severity.ordinal < best.severity.ordinal) best = d;
 		}
@@ -734,49 +739,32 @@ fn bool is_ident_byte(char c) @private {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
 }
 
-fn void render_diagnostic_gutter(Workspace* self, Cx* cx, Theme* t, Tab* tab, kit::Editor* ed) @private {
-	// shortcut: qbui gap kit::Editor has no gutter markers, remove when qbui has it
-	if (!tab || !tab.syntax || !tab.syntax.diagnostics.len() || !ed) {
-		cx.box({ .w = DIAGNOSTIC_GUTTER_WIDTH, .bg = t.background });
-		return;
-	}
-	cx.@div({ .flex = COLUMN, .w = DIAGNOSTIC_GUTTER_WIDTH, .bg = t.background, .clip = true }) {
-		rope::Rope* r = &ed.buffer.text;
-		sz line_count = r.line_count();
-		float row_h = ed.row_height > 0 ? ed.row_height : 20;
-		float view_h = ed.scroll.view_h > 0 ? ed.scroll.view_h : qbui::LIST_FIRST_VIEW;
-		bool has_rows = ed.rows.len() == line_count;
-		sz first_line = has_rows ? ed.rows.row_at(ed.scroll.y) : (sz)math::max(0f, ed.scroll.y / row_h);
-
-		for (sz row = first_line; row < line_count; row++) {
-			float top = has_rows ? ed.rows.top(row) : (float)row * row_h;
-			float y = ed.text_top + top - ed.scroll.y;
-			if (y > view_h + row_h) break;
-			if (y + row_h < 0) continue;
-
-			lsp::Diagnostic* diag = first_diagnostic_on_line(tab, row);
-			if (!diag) continue;
-			Color color = diagnostic_color(t, diag.severity);
-			Lucide icon = diagnostic_icon(diag.severity);
-			Style mark_style = {
-				.overlay = true,
-				.x = 0,
-				.y = y,
-				.w = DIAGNOSTIC_GUTTER_WIDTH,
-				.h = row_h,
-				.align = CENTER,
-				.justify = CENTER,
-				.cursor = POINTER,
+fn void workspace_editor_marker(void* data, Cx* cx, sz row) @private {
+	TabSyntax* state = data;
+	if (!state || !state.diagnostics.len()) return;
+	lsp::Diagnostic* diag = first_diagnostic_in_list(&state.diagnostics, row);
+	if (!diag) return;
+	Theme* t = cx.theme();
+	Color color = diagnostic_color(t, diag.severity);
+	Lucide icon = diagnostic_icon(diag.severity);
+	Style mark_style = {
+		.w = DIAGNOSTIC_GUTTER_WIDTH,
+		.h = DIAGNOSTIC_GUTTER_WIDTH,
+		.align = CENTER,
+		.justify = CENTER,
+		.cursor = POINTER,
+	};
+	String tip = diag.message.len ? diag.message : "Diagnostic";
+	kit::@tooltip(cx, tip, mark_style, side: RIGHT) {
+		if (state.workspace.generation) {
+			cx.@div(
+				{ .w = DIAGNOSTIC_GUTTER_WIDTH, .h = DIAGNOSTIC_GUTTER_WIDTH, .align = CENTER, .justify = CENTER },
+				cx.on_click(state.workspace, &Workspace.focus_diagnostic_line, (usz)row)
+			) {
+				cx.icon(icon, { .w = 11, .color = color });
 			};
-			String tip = diag.message.len ? diag.message : "Diagnostic";
-			kit::@tooltip(cx, tip, mark_style, side: RIGHT) {
-				cx.@div(
-					{ .w = DIAGNOSTIC_GUTTER_WIDTH, .h = row_h, .align = CENTER, .justify = CENTER },
-					cx.on_click(&Workspace.focus_diagnostic_line, (usz)row)
-				) {
-					cx.icon(icon, { .w = 11, .color = color });
-				};
-			};
+		} else {
+			cx.icon(icon, { .w = 11, .color = color });
 		}
 	};
 }

@@ -29,8 +29,9 @@ struct CaretPosition {
 	sz column;
 }
 
-<* Heap-owned per-tab syntax and LSP state passed to `kit::Editor.highlight_data` and `rope::Buffer.change_data`. *>
+<* Heap-owned per-tab syntax and LSP state passed to `kit::Editor` callbacks and `rope::Buffer.change_data`. *>
 struct TabSyntax {
+	entity::Handle{Workspace} workspace;
 	syntax::SyntaxEngine* engine;
 	syntax::SyntaxTree tree;
 	rope::Buffer* buffer;
@@ -51,6 +52,7 @@ struct Tab {
 
 <* The main view of a qbed window: title bar, optional workspace folder, file tree sidebar, open tabs and status bar. *>
 struct Workspace {
+	entity::Handle{Workspace} handle; // self handle passed to editor gutter markers
 	List{Tab} tabs;
 	sz active; // index of the active tab in `tabs`, or -1 when no tabs are open
 	ulong next_tab_id;
@@ -115,7 +117,11 @@ fn entity::Handle{Workspace} create_workspace(
 		ws.tabs.push(make_tab(&ws, app, path, text));
 		ws.active = 0;
 	}
-	return entity::create(app, ws);
+	entity::Handle{Workspace} h = entity::create(app, ws);
+	Workspace* w = h.get(app)!!;
+	w.handle = h;
+	foreach (&tab : w.tabs) tab.syntax.workspace = h;
+	return h;
 }
 
 <* Free the workspace's owned strings, syntax engine, LSP session and tab list. *>
@@ -746,13 +752,20 @@ fn Tab make_tab(Workspace* self, App* app, String path, String text) @private {
 	entity::Handle{kit::Editor} editor_handle = entity::create(app, code);
 	kit::Editor* ed = editor_handle.get(app)!!;
 
-	TabSyntax* state = alloc::new(mem, TabSyntax, { .engine = self.syntax, .buffer = &ed.buffer });
+	TabSyntax* state = alloc::new(
+		mem,
+		TabSyntax,
+		{ .workspace = self.handle, .engine = self.syntax, .buffer = &ed.buffer }
+	);
 	state.tree.init(mem, syntax::language_for_path(path));
 	state.tree.parse(self.syntax, text);
 	state.diagnostics.init(mem);
 
 	ed.highlight = &workspace_editor_highlight;
 	ed.highlight_data = state;
+	ed.marker = &workspace_editor_marker;
+	ed.marker_data = state;
+	ed.marker_width = DIAGNOSTIC_GUTTER_WIDTH;
 	ed.buffer.on_change = &workspace_buffer_changed;
 	ed.buffer.change_data = state;
 
@@ -872,6 +885,8 @@ fn void remove_tab(Workspace* self, Cx* cx, sz index) @private {
 	if (try ed = tab.editor.get(cx)) {
 		ed.highlight = null;
 		ed.highlight_data = null;
+		ed.marker = null;
+		ed.marker_data = null;
 		ed.buffer.on_change = null;
 		ed.buffer.change_data = null;
 	}
@@ -1047,17 +1062,13 @@ fn void render_editor_pane(Workspace* self, Cx* cx, Theme* t, Tab* active, bool 
 		render_tab_bar(self, cx, t, sidebar_open);
 		cx.box({ .h = 1, .bg = t.border });
 		if (active) {
-			kit::Editor* ed = active.editor.get(cx)!!;
-			cx.@div({ .flex = ROW, .grow = 1, .bg = t.background }) {
-				render_diagnostic_gutter(self, cx, t, active, ed);
-				cx.@div(
-					{ .flex = COLUMN, .grow = 1 },
-					cx.on_right_click(&Workspace.context_menu),
-					cx.on_key("f12", &Workspace.go_to_definition),
-					cx.on_key("f8", &Workspace.next_diagnostic)
-				) {
-					cx.view(active.editor);
-				};
+			cx.@div(
+				{ .flex = COLUMN, .grow = 1 },
+				cx.on_right_click(&Workspace.context_menu),
+				cx.on_key("f12", &Workspace.go_to_definition),
+				cx.on_key("f8", &Workspace.next_diagnostic)
+			) {
+				cx.view(active.editor);
 			};
 		} else {
 			render_empty_editor(self, cx, t);
