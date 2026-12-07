@@ -196,7 +196,7 @@ fn void Workspace.trigger_completion(&self, Cx* cx) {
 	Tab* tab = self.active_tab();
 	if (!tab) return;
 	tab.editor.@change(cx ; kit::Editor* ed) {
-		ed.act(cx, kit::EditorAction.COMPLETE);
+		ed.act(cx, kit::TextAction.COMPLETE);
 	};
 }
 

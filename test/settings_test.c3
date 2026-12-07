@@ -207,7 +207,7 @@ fn void malformed_settings_files_report_warnings_and_keep_defaults_without_crash
 	test::eq(km.commands[qbed::CommandId.SAVE.ordinal], "primary+e");
 	test::eq(km.commands[qbed::CommandId.OPEN_FILE.ordinal], "primary+o");
 	test::eq(km.editor_overrides.len(), 1);
-	test::eq(km.editor_overrides[0].action, kit::EditorAction.DELETE_WORD_RIGHT);
+	test::eq(km.editor_overrides[0].action, kit::TextAction.DELETE_WORD_RIGHT);
 }
 
 fn void workspace_loads_custom_themes_and_keymap_and_reloads_on_external_change() {

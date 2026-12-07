@@ -20,7 +20,7 @@ excuse BAD_COLOR;
 struct EditorKeyOverride {
 	Chord chord;
 	bool unbind; // true when the chord was mapped to "" or null
-	kit::EditorAction action;
+	kit::TextAction action;
 }
 
 <* Active workspace command chords and editor key overrides loaded from `keymap.json` over C3 defaults. *>
@@ -47,14 +47,14 @@ struct Settings {
 	syntax::SyntaxPalette light_syntax;
 	syntax::SyntaxPalette dark_syntax;
 	KeymapSettings keymap;
-	List{keymap::Binding{kit::EditorAction}} default_editor_keys;
+	List{keymap::Binding{kit::TextAction}} default_editor_keys;
 	FileStamp themes_stamp;
 	FileStamp keymap_stamp;
 }
 
 struct EditorActionName @private {
 	String name;
-	kit::EditorAction action;
+	kit::TextAction action;
 }
 
 const EditorActionName[*] EDITOR_ACTION_NAMES @private = {
@@ -253,7 +253,7 @@ fn void Settings.apply_to_editor(&self, kit::Editor* ed) {
 	foreach (spec : WORKSPACE_COMMANDS) {
 		if (!self.keymap.command_overridden[spec.id.ordinal]) continue;
 		String keys = self.keymap.commands[spec.id.ordinal];
-		kit::EditorAction action;
+		kit::TextAction action;
 		if (command_to_editor_action(spec.id, &action)) {
 			if (spec.keys.len) {
 				if (try old_chord = qbui::chord(spec.keys)) {
@@ -734,7 +734,7 @@ fn void apply_one_editor_keymap(String key, Object* val, KeymapSettings* out, Li
 		out.editor_overrides.push({ .chord = parsed, .unbind = true });
 		return;
 	}
-	kit::EditorAction action;
+	kit::TextAction action;
 	if (!find_editor_action(name, &action)) {
 		push_warning(warnings, "%s: unknown editor action \"%s\" for \"%s\"", KEYMAP_FILE_NAME, name, key);
 		return;
@@ -742,7 +742,7 @@ fn void apply_one_editor_keymap(String key, Object* val, KeymapSettings* out, Li
 	out.editor_overrides.push({ .chord = parsed, .unbind = false, .action = action });
 }
 
-fn bool find_editor_action(String name, kit::EditorAction* out) @private {
+fn bool find_editor_action(String name, kit::TextAction* out) @private {
 	foreach (entry : EDITOR_ACTION_NAMES) {
 		if (entry.name.compare_to_ignore_case(name) == 0) {
 			*out = entry.action;
@@ -752,7 +752,7 @@ fn bool find_editor_action(String name, kit::EditorAction* out) @private {
 	return false;
 }
 
-fn bool command_to_editor_action(CommandId id, kit::EditorAction* out) @private {
+fn bool command_to_editor_action(CommandId id, kit::TextAction* out) @private {
 	switch (id) {
 		case UNDO: *out = UNDO; return true;
 		case REDO: *out = REDO; return true;
@@ -770,16 +770,16 @@ fn bool chords_equal(Chord a, Chord b) @private {
 		&& a.mods.cmd == b.mods.cmd;
 }
 
-fn void remove_editor_chord(List{keymap::Binding{kit::EditorAction}}* list, Chord target) @private {
+fn void remove_editor_chord(List{keymap::Binding{kit::TextAction}}* list, Chord target) @private {
 	for (sz i = list.len() - 1; i >= 0; i--) {
 		if (chords_equal((*list)[i].chord, target)) list.remove_at(i);
 	}
 }
 
 fn void remove_editor_action_chord(
-	List{keymap::Binding{kit::EditorAction}}* list,
+	List{keymap::Binding{kit::TextAction}}* list,
 	Chord target,
-	kit::EditorAction action
+	kit::TextAction action
 ) @private {
 	for (sz i = list.len() - 1; i >= 0; i--) {
 		if ((*list)[i].action == action && chords_equal((*list)[i].chord, target)) list.remove_at(i);

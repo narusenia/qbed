@@ -26,7 +26,7 @@ struct CaretPosition {
 	sz column;
 }
 
-<* Heap-owned per-tab syntax and LSP state passed to `kit::Editor` callbacks and `rope::Buffer.change_data`. *>
+<* Heap-owned per-tab syntax and LSP state passed via `kit::Editor.hook_data`. *>
 struct TabSyntax {
 	entity::Handle{Workspace} workspace;
 	Settings* settings;
@@ -624,7 +624,7 @@ fn void Workspace.cancel_pending(&self, Cx* cx) {
 }
 
 <* Forward an editor editing action from a menu item to the active text field or code editor. *>
-fn void Workspace.edit(&self, Cx* cx, kit::EditorAction action) {
+fn void Workspace.edit(&self, Cx* cx, kit::TextAction action) {
 	if (self.pending != NONE) return;
 	// On macOS, native OS Edit menus take their chords before the focused TextField, so forward them there.
 	if (self.palette_open(cx)) {
@@ -824,12 +824,12 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case SAVE_AS: self.save_as(cx);
 		case CLOSE_TAB: self.close_active_tab(cx);
 		case CLOSE_WINDOW: self.request_close(cx);
-		case UNDO: self.edit(cx, kit::EditorAction.UNDO);
-		case REDO: self.edit(cx, kit::EditorAction.REDO);
-		case CUT: self.edit(cx, kit::EditorAction.CUT);
-		case COPY: self.edit(cx, kit::EditorAction.COPY);
-		case PASTE: self.edit(cx, kit::EditorAction.PASTE);
-		case SELECT_ALL: self.edit(cx, kit::EditorAction.SELECT_ALL);
+		case UNDO: self.edit(cx, kit::TextAction.UNDO);
+		case REDO: self.edit(cx, kit::TextAction.REDO);
+		case CUT: self.edit(cx, kit::TextAction.CUT);
+		case COPY: self.edit(cx, kit::TextAction.COPY);
+		case PASTE: self.edit(cx, kit::TextAction.PASTE);
+		case SELECT_ALL: self.edit(cx, kit::TextAction.SELECT_ALL);
 		case FIND: self.open_find(cx);
 		case FIND_NEXT: self.find_next(cx);
 		case FIND_PREV: self.find_prev(cx);
@@ -1064,26 +1064,26 @@ fn void Workspace.context_menu(&self, Cx* cx) {
 				{
 					.label = "Cut",
 					.keys = s.command_keys(CUT),
-					.on = cx.handler(&Workspace.edit, kit::EditorAction.CUT),
+					.on = cx.handler(&Workspace.edit, kit::TextAction.CUT),
 					.icon = qbui::icon(Lucide.SCISSORS),
 				},
 				{
 					.label = "Copy",
 					.keys = s.command_keys(COPY),
-					.on = cx.handler(&Workspace.edit, kit::EditorAction.COPY),
+					.on = cx.handler(&Workspace.edit, kit::TextAction.COPY),
 					.icon = qbui::icon(Lucide.COPY),
 				},
 				{
 					.label = "Paste",
 					.keys = s.command_keys(PASTE),
-					.on = cx.handler(&Workspace.edit, kit::EditorAction.PASTE),
+					.on = cx.handler(&Workspace.edit, kit::TextAction.PASTE),
 					.icon = qbui::icon(Lucide.CLIPBOARD),
 				},
 				{ },
 				{
 					.label = "Select All",
 					.keys = s.command_keys(SELECT_ALL),
-					.on = cx.handler(&Workspace.edit, kit::EditorAction.SELECT_ALL),
+					.on = cx.handler(&Workspace.edit, kit::TextAction.SELECT_ALL),
 				},
 			}
 		);
@@ -1101,26 +1101,26 @@ fn void Workspace.context_menu(&self, Cx* cx) {
 			{
 				.label = "Cut",
 				.keys = s.command_keys(CUT),
-				.on = cx.handler(&Workspace.edit, kit::EditorAction.CUT),
+				.on = cx.handler(&Workspace.edit, kit::TextAction.CUT),
 				.icon = qbui::icon(Lucide.SCISSORS),
 			},
 			{
 				.label = "Copy",
 				.keys = s.command_keys(COPY),
-				.on = cx.handler(&Workspace.edit, kit::EditorAction.COPY),
+				.on = cx.handler(&Workspace.edit, kit::TextAction.COPY),
 				.icon = qbui::icon(Lucide.COPY),
 			},
 			{
 				.label = "Paste",
 				.keys = s.command_keys(PASTE),
-				.on = cx.handler(&Workspace.edit, kit::EditorAction.PASTE),
+				.on = cx.handler(&Workspace.edit, kit::TextAction.PASTE),
 				.icon = qbui::icon(Lucide.CLIPBOARD),
 			},
 			{ },
 			{
 				.label = "Select All",
 				.keys = s.command_keys(SELECT_ALL),
-				.on = cx.handler(&Workspace.edit, kit::EditorAction.SELECT_ALL),
+				.on = cx.handler(&Workspace.edit, kit::TextAction.SELECT_ALL),
 			},
 		}
 	);
@@ -1240,13 +1240,11 @@ fn Tab make_tab(Workspace* self, App* app, String path, String text) @private {
 	state.tree.parse(self.syntax, text);
 	state.diagnostics.init(mem);
 
+	ed.hook_data = state;
 	ed.highlight = &workspace_editor_highlight;
-	ed.highlight_data = state;
 	ed.marker = &workspace_editor_marker;
-	ed.marker_data = state;
 	ed.marker_width = DIAGNOSTIC_GUTTER_WIDTH;
 	ed.buffer.on_change = &workspace_buffer_changed;
-	ed.buffer.change_data = state;
 
 	ulong id = self.next_tab_id++;
 	Tab tab = {
@@ -1433,12 +1431,10 @@ fn void remove_tab(Workspace* self, Cx* cx, sz index) @private {
 	lsp_tab_closed(self, cx, &tab);
 	if (tab.path.ptr) tab.path.free(mem);
 	if (try ed = tab.editor.get(cx)) {
+		ed.hook_data = null;
 		ed.highlight = null;
-		ed.highlight_data = null;
 		ed.marker = null;
-		ed.marker_data = null;
 		ed.buffer.on_change = null;
-		ed.buffer.change_data = null;
 	}
 	free_tab_syntax(tab.syntax);
 	(void)tab.editor.release(cx);
@@ -1561,19 +1557,9 @@ fn void restore_editor_focus(Workspace* self, Cx* cx) @private {
 	if (self.active >= 0) cx.focus(self.tabs[self.active].editor);
 }
 
-fn void forward_edit_to_text_field(entity::Handle{kit::TextField} input, Cx* cx, kit::EditorAction action) @private {
-	kit::TextAction text_action;
-	switch (action) {
-		case UNDO: text_action = UNDO;
-		case REDO: text_action = REDO;
-		case CUT: text_action = CUT;
-		case COPY: text_action = COPY;
-		case PASTE: text_action = PASTE;
-		case SELECT_ALL: text_action = SELECT_ALL;
-		default: return;
-	}
-	input.@change(cx ; kit::TextField* tf) {
-		tf.act(cx, text_action);
+fn void forward_edit_to_text_field(entity::Handle{kit::TextField} input, Cx* cx, kit::TextAction action) @private {
+	input.@change(cx ; tf) {
+		tf.act(cx, action);
 	};
 }
 
