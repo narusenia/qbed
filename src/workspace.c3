@@ -39,7 +39,6 @@ struct TabSyntax {
 	long lsp_version; // monotonic LSP document version
 	bool lsp_dirty; // buffer changed since last didChange
 	bool pending_reveal; // reveal caret on next render once rows are measured
-	bool keymap_suppressed; // UP/DOWN/ENTER/TAB temporarily removed while LSP completion is open
 }
 
 <* One open file (or untitled buffer) represented as a tab in a workspace. *>
@@ -239,8 +238,6 @@ fn void Workspace.new_file(&self, Cx* cx) {
 *>
 fn bool Workspace.open_file(&self, Cx* cx, String path) {
 	if (self.pending != NONE) return false;
-	close_lsp_completion(self, cx);
-	close_lsp_hover(self);
 	@pool() {
 		String target = normalized_path(path);
 		sz existing = find_tab_by_path(self, target);
@@ -295,10 +292,6 @@ fn void Workspace.open_tree_selection(&self, Cx* cx) {
 <* Switch to the tab at `index` and focus its editor. *>
 fn void Workspace.select_tab(&self, Cx* cx, usz index) {
 	if (self.pending != NONE || index >= (usz)self.tabs.len()) return;
-	if ((sz)index != self.active) {
-		close_lsp_completion(self, cx);
-		close_lsp_hover(self);
-	}
 	self.active = (sz)index;
 	sync_tree_active(self, cx);
 	cx.focus(self.tabs[self.active].editor);
@@ -640,7 +633,7 @@ fn void Workspace.editor_changed(&self, Cx* cx) {
 	bool had_status = self.status.len > 0;
 	if (had_status) self.set_status("");
 	if (active) lsp_on_editor_changed(self, cx, active);
-	if (!had_status && !self.lsp.completion.open && !self.lsp.hover.open) cx.skip_render();
+	if (!had_status) cx.skip_render();
 }
 
 <* Open the editor context menu at the pointer. *>
@@ -714,7 +707,11 @@ fn void Workspace.render(&self, Cx* cx) {
 	kit::on_change(cx, self.tree, cx.on_click(&Workspace.open_tree_selection));
 	kit::on_change(cx, self.palette, cx.on_click(&Workspace.palette_confirmed));
 	kit::on_palette_dismiss(cx, self.palette, cx.on_click(&Workspace.palette_dismissed));
-	if (active) kit::on_change(cx, active.editor, cx.on_click(&Workspace.editor_changed));
+	if (active) {
+		kit::on_change(cx, active.editor, cx.on_click(&Workspace.editor_changed));
+		kit::on_completion_asked(cx, active.editor, cx.on_click(&Workspace.completion_asked));
+		kit::on_hover_asked(cx, active.editor, cx.on_click(&Workspace.hover_asked));
+	}
 
 	Style root_style = {
 		.flex = COLUMN,
@@ -1056,17 +1053,10 @@ fn void render_editor_pane(Workspace* self, Cx* cx, Theme* t, Tab* active, bool 
 				cx.@div(
 					{ .flex = COLUMN, .grow = 1 },
 					cx.on_right_click(&Workspace.context_menu),
-					cx.on_key("ctrl+space", &Workspace.trigger_completion),
 					cx.on_key("f12", &Workspace.go_to_definition),
-					cx.on_key("f8", &Workspace.next_diagnostic),
-					cx.on_key("up", &Workspace.completion_step, -1),
-					cx.on_key("down", &Workspace.completion_step, 1),
-					cx.on_key("enter", &Workspace.completion_accept_selected),
-					cx.on_key("tab", &Workspace.completion_accept_selected)
+					cx.on_key("f8", &Workspace.next_diagnostic)
 				) {
 					cx.view(active.editor);
-					render_lsp_completion_popup(self, cx, t, active, ed);
-					render_lsp_hover_popup(self, cx, t, active, ed);
 				};
 			};
 		} else {

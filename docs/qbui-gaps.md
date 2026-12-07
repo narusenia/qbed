@@ -39,8 +39,8 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 - Tried: Showing per-line LSP error/warning/info/hint diagnostic icons with tooltips in `kit::Editor`'s line-number gutter.
 - Got: `Editor.render` (`qbui_kit` `src/editor.c3:838-846`) renders only the right-aligned line number in a fixed `gutter`-wide box with `self.look.muted`, offering no gutter decoration callback, marker slot, or per-line click/hover hook.
 - Expected: A gutter marker/decoration hook on `kit::Editor` (e.g. a per-row callback or line-marker table with severity color/icon and tooltip/click handler) drawn alongside line numbers inside the editor's own scroll list.
-- Smallest code: `qbui_kit` `src/editor.c3:838-846` and `src/lsp_session.c3:911` (`render_diagnostic_gutter`).
-- Workaround in qbed: `shortcut:` in `src/lsp_session.c3:911` — renders an external 18 px clipped `render_diagnostic_gutter` column beside `cx.view(active.editor)`, positioning each visible line's Lucide icon + `kit::@tooltip` from `ed.text_top + ed.rows.top(row) - ed.scroll.y`.
+- Smallest code: `qbui_kit` `src/editor.c3:838-846` and `src/lsp_session.c3:738` (`render_diagnostic_gutter`).
+- Workaround in qbed: `shortcut:` in `src/lsp_session.c3:738` — renders an external 18 px clipped `render_diagnostic_gutter` column beside `cx.view(active.editor)`, positioning each visible line's Lucide icon + `kit::@tooltip` from `ed.text_top + ed.rows.top(row) - ed.scroll.y`.
 
 ### TextRun lacks underline_color and wavy underline style
 
@@ -48,28 +48,30 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 - Tried: Drawing red/amber diagnostic underlines under erroneous C3 tokens while keeping tree-sitter syntax foreground colors intact.
 - Got: `qbui::TextRun` (`qbui_core` `src/text.c3:223-228, 484-487`) only has `bool underline`, which draws a straight line in `run.color` (the token's foreground color), with no separate `Color underline_color` and no wavy/squiggly underline style.
 - Expected: An independent `Color underline_color` (defaulting to `run.color` when zero) and optional underline style (straight / wavy) on `TextRun`.
-- Smallest code: `qbui_core` `src/text.c3:223-228, 484-487` and `src/lsp_session.c3:1108` (`overlay_diagnostic_runs`).
-- Workaround in qbed: `shortcut:` in `src/lsp_session.c3:1108` — splits syntax `TextRun`s over diagnostic byte ranges, setting `run.underline = true` and a severity-tinted `run.background` so errors remain clearly marked without overwriting syntax foreground colors.
+- Smallest code: `qbui_core` `src/text.c3:223-228, 484-487` and `src/lsp_session.c3:792` (`overlay_diagnostic_runs`).
+- Workaround in qbed: `shortcut:` in `src/lsp_session.c3:792` — splits syntax `TextRun`s over diagnostic byte ranges, setting `run.underline = true` and a severity-tinted `run.background` so errors remain clearly marked without overwriting syntax foreground colors.
 
-### kit::Editor completion has no external provider API
-
-- Step: 5
-- Tried: Populating `kit::Editor`'s completion popup from async LSP `textDocument/completion` responses (with item kind, detail signature, `insertText`, and `textEdit` ranges) triggered by `Ctrl+Space` or `.` / `:`.
-- Got: `Editor.matches` (`qbui_kit` `src/editor.c3:98-103` and `src/completion.c3:16-71`) is a `List{String}` populated solely by synchronous local word scanning in `Editor.complete()`, and `Editor.accept()` slices `self.matches[index][caret - start..]` assuming every completion starts with the exact word before the caret. There is no async completion provider hook, no structured completion item type (`label`, `detail`, `kind`, `insert_text`/`text_edit`), and no public API to open/close or supply completion items.
-- Expected: A structured completion item API on `kit::Editor` (supporting external/async providers, trigger characters, item metadata, and range replacement) so the editor handles keyboard navigation and popup anchoring natively.
-- Smallest code: `qbui_kit` `src/editor.c3:98-103`, `src/completion.c3:16-71`, and `src/lsp_session.c3:475, 846, 981`.
-- Workaround in qbed: `shortcut:` in `src/lsp_session.c3:475, 846, 981` — disables `complete_words` and removes `COMPLETE` from C3 editors' `keymap`, temporarily strips `UP`/`DOWN`/`NEWLINE`/`TAB` from `ed.keymap` while the LSP popup is open so they propagate to `Workspace`, and renders a custom `cx.@popup` anchored at the computed caret position.
+## Fixed
 
 ### kit::Editor has no pointer-hover or hover popup API
 
 - Step: 5
-- Tried: Triggering LSP `textDocument/hover` when resting the pointer over a symbol (and Cmd/Ctrl+clicking a symbol for Go to Definition) and showing a hover card anchored at the symbol.
-- Got: `Editor.render` (`qbui_kit` `src/editor.c3:828-830`) attaches `on_pointer_down` and `on_pointer_move` (`Editor.drag`) directly to its `@list`, so ancestor elements never receive pointer moves over the editor (`qbui_core` `src/input.c3:189`). Furthermore `offset_at_point`, `line_layout`, and `reveal_primary` are `@private` in `qbui::kit`, and `Editor` exposes no pointer-hover callback, modifier-click callback, or hover popup hook.
-- Expected: Public `Editor` helpers/callbacks for pointer hover (with byte offset / line+column after a dwell delay), modifier-click navigation, caret reveal (`reveal_primary`), and anchored hover popups.
-- Smallest code: `qbui_kit` `src/editor.c3:669-761, 828-830` and `src/lsp_session.c3:1046` (`render_lsp_hover_popup`).
-- Workaround in qbed: `shortcut:` in `src/lsp_session.c3:1046` — triggers LSP hover via keyboard (`primary+k`), menu bar, command palette, or editor context menu (and Go to Definition via `F12`, menu, palette, or context menu), computing the caret anchor from `Editor`'s public `text_left`/`text_top`/`rows`/`scroll` fields and rendering a scrollable `cx.@popup`.
+- Tried: Triggering LSP `textDocument/hover` when resting the pointer over a symbol and showing a hover card anchored at the symbol.
+- Got: `Editor.render` (`qbui_kit` `src/editor.c3:828-830`) attached `on_pointer_move` (`Editor.drag`) directly to its `@list`, so ancestor elements never received pointer moves over the editor (`qbui_core` `src/input.c3:189`), and `Editor` exposed no pointer-hover callback or hover popup hook.
+- Expected: Public `Editor` hover dwell callback with byte offset and anchored hover popup API.
+- Smallest code: `qbui_kit` `src/editor.c3:765-827, 978-983` and `src/lsp_session.c3` (`Workspace.hover_asked`, `apply_hover_event`).
+- Workaround in qbed: removed (`LspHover`, `caret_anchor_in_editor`, and custom `render_lsp_hover_popup` deleted).
+- Fixed in qbui 8d6bede (`feat/editor-hover-and-app-completion`): `kit::on_hover_asked(cx, handle, on)` fires after the pointer rests `kit::HOVER_DELAY` on the text with `editor.hover_at` set to the byte offset, and `editor.show_hover(text)` displays the hover popup at `hover_at`.
 
-## Fixed
+### kit::Editor completion has no external provider API
+
+- Step: 5
+- Tried: Populating `kit::Editor`'s completion popup from async LSP `textDocument/completion` responses (with label, detail signature, and replacement text) triggered by `Ctrl+Space` or `.` / `:`.
+- Got: `Editor.matches` (`qbui_kit` `src/editor.c3:98-103` and `src/completion.c3:16-71`) was a `List{String}` populated solely by synchronous local word scanning in `Editor.complete()`, with no async provider hook, structured completion item type, or public API to supply completion items.
+- Expected: A structured completion item API on `kit::Editor` (supporting external/async providers, trigger characters, item metadata, and range replacement) so the editor handles keyboard navigation and popup anchoring natively.
+- Smallest code: `qbui_kit` `src/editor.c3:103-110, 287-289`, `src/completion.c3:10-14, 65-111`, and `src/lsp_session.c3` (`Workspace.completion_asked`, `apply_completion_event`).
+- Workaround in qbed: removed (keymap stripping, `LspCompletion`, and custom `render_lsp_completion_popup` deleted).
+- Fixed in qbui 6922324 (`feat/editor-hover-and-app-completion`): `editor.app_completes = true`, `editor.complete_after = ".:"`, `kit::on_completion_asked(cx, handle, on)`, and `editor.show_completions(kit::Completion[] { label, detail, insert }, from)` let the app supply async completions while `Editor` keeps keys, popup, and accept.
 
 ### Editor.highlight lacks user context, line index and theme
 

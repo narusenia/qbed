@@ -1,5 +1,5 @@
-// C3 language server (ccu-lsp) session for Workspace: lifecycle, document sync, diagnostics, completion,
-// go to definition, and hover popups.
+// C3 language server (ccu-lsp) session for Workspace: lifecycle, document sync, diagnostics,
+// app-supplied editor completion, go to definition, and editor hover.
 module qbed;
 import kit_candidates::lsp, qbed::logging, qbed::syntax, qbui, qbui::entity, qbui::kit, rope, std::collections::list, std::collections::map, std::io::file, std::io::path, std::math, std::os::env, std::time;
 
@@ -8,12 +8,6 @@ const Duration LSP_SYNC_DEBOUNCE = qbui::ms(150);
 
 <* Width of the diagnostic gutter strip rendered beside the code editor, in logical pixels. *>
 const float DIAGNOSTIC_GUTTER_WIDTH = 18;
-
-<* Maximum height of the LSP completion popup list, in logical pixels. *>
-const float COMPLETION_MAX_HEIGHT = 240;
-
-<* Row height of each item in the LSP completion popup, in logical pixels. *>
-const float COMPLETION_ROW_HEIGHT = 24;
 
 <* Kind of asynchronous message delivered to `Workspace.update`. *>
 enum WorkspaceMsgKind {
@@ -34,27 +28,6 @@ struct LspReadJob {
 	ulong session;
 }
 
-<* Active LSP completion popup state owned by Workspace. *>
-struct LspCompletion {
-	bool open;
-	ulong tab_id; // tab this popup belongs to
-	sz anchor_offset; // byte offset in the rope where the completed prefix starts
-	List{lsp::CompletionItem} items; // raw candidates returned by the server
-	List{sz} filtered; // indices into `items` matching the current prefix
-	sz selected; // index into `filtered`
-	Scroll scroll;
-	bool revealing;
-}
-
-<* Active LSP hover popup state owned by Workspace. *>
-struct LspHover {
-	bool open;
-	ulong tab_id;
-	sz caret_offset; // caret offset when hover was requested
-	String contents; // heap-owned Markdown or plaintext returned by the server
-	Scroll scroll;
-}
-
 <* Workspace-level C3 language server session and cached diagnostics. *>
 struct LspState {
 	bool enabled; // false when tests opt out of spawning ccu-lsp
@@ -70,8 +43,6 @@ struct LspState {
 	ulong definition_tab_id;
 	long hover_req_id;
 	ulong hover_tab_id;
-	LspCompletion completion;
-	LspHover hover;
 }
 
 <* Error and warning counts for one file or the workspace. *>
@@ -84,8 +55,6 @@ struct DiagnosticCounts {
 fn void LspState.init(&self, bool enabled) {
 	self.enabled = enabled;
 	self.diagnostics.init(mem);
-	self.completion.items.init(mem);
-	self.completion.filtered.init(mem);
 }
 
 <* Shut down any running language server and free all cached LSP state in `self`. *>
@@ -97,10 +66,6 @@ fn void LspState.free(&self) {
 	if (self.root_dir.ptr) self.root_dir.free(mem);
 	clear_diagnostic_map(&self.diagnostics);
 	self.diagnostics.free();
-	clear_completion_items(&self.completion);
-	self.completion.items.free();
-	self.completion.filtered.free();
-	if (self.hover.contents.ptr) self.hover.contents.free(mem);
 	*self = { };
 }
 
@@ -214,18 +179,51 @@ fn void Workspace.update(&self, Cx* cx, WorkspaceMsg msg) {
 	}
 }
 
-<* Request LSP completion at the active editor's caret, or fall back to built-in word completion when offline. *>
+<* Trigger completion in the active editor (delegating to `kit::on_completion_asked` for C3 files). *>
 fn void Workspace.trigger_completion(&self, Cx* cx) {
 	if (self.pending != NONE || self.palette_open(cx)) return;
 	Tab* tab = self.active_tab();
 	if (!tab) return;
+	tab.editor.@change(cx ; kit::Editor* ed) {
+		ed.act(cx, kit::EditorAction.COMPLETE);
+	};
+}
+
+<*
+ Answer `kit::on_completion_asked` from the active editor by querying `ccu-lsp` (or falling back to word completion).
+*>
+fn void Workspace.completion_asked(&self, Cx* cx) {
+	if (self.pending != NONE || self.palette_open(cx)) return cx.skip_render();
+	Tab* tab = self.active_tab();
+	if (!tab) return cx.skip_render();
 	if (!is_lsp_tab(tab) || !self.lsp.client || !self.lsp.client.is_ready()) {
 		tab.editor.@change(cx ; kit::Editor* ed) {
-			ed.act(cx, kit::EditorAction.COMPLETE);
+			ed.complete();
 		};
-		return;
+		return cx.skip_render();
 	}
-	request_tab_completion(self, cx, tab, "");
+	kit::Editor* ed = tab.editor.get(cx)!!;
+	sz caret = primary_caret(ed);
+	String trigger = "";
+	char[1] ch;
+	if (caret > 0) {
+		ch[0] = ed.buffer.text.byte_at(caret - 1);
+		String s = (String)ch[..];
+		if (self.lsp.client.is_trigger_char(s)) trigger = s;
+	}
+	request_tab_completion(self, cx, tab, trigger);
+	cx.skip_render();
+}
+
+<* Answer `kit::on_hover_asked` from the active editor by querying `ccu-lsp` at `editor.hover_at`. *>
+fn void Workspace.hover_asked(&self, Cx* cx) {
+	if (self.pending != NONE || self.palette_open(cx)) return cx.skip_render();
+	Tab* tab = self.active_tab();
+	if (!tab || !is_lsp_tab(tab) || !self.lsp.client || !self.lsp.client.is_ready()) return cx.skip_render();
+	kit::Editor* ed = tab.editor.get(cx)!!;
+	if (ed.hover_at < 0) return cx.skip_render();
+	request_tab_hover(self, cx, tab, ed.hover_at);
+	cx.skip_render();
 }
 
 <* Request `textDocument/definition` at the active C3 editor's caret and jump to the result across files. *>
@@ -246,13 +244,11 @@ fn void Workspace.go_to_definition(&self, Cx* cx) {
 		if (try req_id = self.lsp.client.request_definition(uri, pos)) {
 			self.lsp.definition_req_id = req_id;
 			self.lsp.definition_tab_id = tab.id;
-			close_lsp_hover(self);
-			close_lsp_completion(self, cx);
 		}
 	};
 }
 
-<* Request `textDocument/hover` at the active C3 editor's caret and show its popup when the server replies. *>
+<* Request `textDocument/hover` at the active C3 editor's caret and display it in the editor's hover popup. *>
 fn void Workspace.show_hover(&self, Cx* cx) {
 	if (self.pending != NONE || self.palette_open(cx)) return;
 	Tab* tab = self.active_tab();
@@ -262,19 +258,10 @@ fn void Workspace.show_hover(&self, Cx* cx) {
 		self.set_status("C3 language server is not ready yet");
 		return;
 	}
-	lsp_sync_tab_now(self, cx, tab);
 	kit::Editor* ed = tab.editor.get(cx)!!;
 	sz caret = primary_caret(ed);
-	lsp::Position pos = offset_to_lsp_position(&ed.buffer.text, caret);
-	@pool() {
-		String uri = lsp::path_to_uri(tmem, tab.path);
-		if (try req_id = self.lsp.client.request_hover(uri, pos)) {
-			self.lsp.hover_req_id = req_id;
-			self.lsp.hover_tab_id = tab.id;
-			self.lsp.hover.caret_offset = caret;
-			close_lsp_completion(self, cx);
-		}
-	};
+	ed.hover_at = caret;
+	request_tab_hover(self, cx, tab, caret);
 }
 
 <* Jump the active editor's caret to the next diagnostic in the current tab (wrapping around). *>
@@ -314,70 +301,6 @@ fn void Workspace.focus_diagnostic_line(&self, Cx* cx, usz line) {
 		}
 	}
 }
-
-<* Move the highlight in the LSP completion popup by `delta` rows, wrapping around. *>
-fn void Workspace.completion_step(&self, Cx* cx, int delta) {
-	if (!self.lsp.completion.open || !self.lsp.completion.filtered.len()) {
-		cx.propagate();
-		cx.skip_render();
-		return;
-	}
-	sz count = self.lsp.completion.filtered.len();
-	self.lsp.completion.selected = (self.lsp.completion.selected + (sz)delta + count) % count;
-	self.lsp.completion.revealing = true;
-}
-
-<* Accept the currently highlighted LSP completion item into the active editor. *>
-fn void Workspace.completion_accept_selected(&self, Cx* cx) {
-	if (!self.lsp.completion.open || !self.lsp.completion.filtered.len()) {
-		cx.propagate();
-		cx.skip_render();
-		return;
-	}
-	self.completion_accept_row(cx, (usz)self.lsp.completion.selected);
-}
-
-<* Accept the filtered LSP completion item at `filtered_row` into the active editor. *>
-fn void Workspace.completion_accept_row(&self, Cx* cx, usz filtered_row) {
-	if (!self.lsp.completion.open || filtered_row >= (usz)self.lsp.completion.filtered.len()) return;
-	sz idx = find_tab_by_id(self, self.lsp.completion.tab_id);
-	if (idx < 0) {
-		close_lsp_completion(self, cx);
-		return;
-	}
-	Tab* tab = &self.tabs[idx];
-	sz item_idx = self.lsp.completion.filtered[(sz)filtered_row];
-	lsp::CompletionItem* item = &self.lsp.completion.items[item_idx];
-	sz anchor = self.lsp.completion.anchor_offset;
-
-	@pool() {
-		String insertion = item.has_text_edit ? item.text_edit_new_text.tcopy()
-			: (item.insert_text.len ? item.insert_text.tcopy() : item.label.tcopy());
-		bool has_edit = item.has_text_edit;
-		lsp::Range edit_range = item.text_edit_range;
-
-		close_lsp_completion(self, cx);
-		tab.editor.@change(cx ; kit::Editor* ed) {
-			rope::Rope* r = &ed.buffer.text;
-			sz caret = primary_caret(ed);
-			sz from = has_edit ? lsp_position_to_offset(r, edit_range.start) : math::min(anchor, caret);
-			sz to = has_edit ? lsp_position_to_offset(r, edit_range.end) : caret;
-			if (from > to) from = to;
-			ed.set_caret(to, from);
-			ed.edit(insertion);
-			ed.typing = false;
-		};
-		tab.syntax.lsp_dirty = true;
-		lsp_schedule_sync(self, cx);
-	};
-	cx.focus(tab.editor);
-}
-
-<* Dismiss the LSP completion popup without modifying the buffer. *>
-fn void Workspace.dismiss_completion(&self, Cx* cx) => close_lsp_completion(self, cx);
-
-<* Dismiss the LSP hover popup. *>
-fn void Workspace.dismiss_hover(&self, Cx* cx) => close_lsp_hover(self);
 
 <* Count errors and warnings in `tab`'s current diagnostics. *>
 fn DiagnosticCounts tab_diagnostic_counts(Tab* tab) {
@@ -453,8 +376,6 @@ fn void spawn_next_lsp_read(Workspace* self, Cx* cx) @private {
 }
 
 fn void lsp_restart_for_root(Workspace* self, Cx* cx) @private {
-	close_lsp_completion(self, cx);
-	close_lsp_hover(self);
 	self.stop_lsp();
 	if ((ulong)self.lsp.sync_timer) {
 		cx.cancel_timer(self.lsp.sync_timer);
@@ -472,11 +393,9 @@ fn void lsp_restart_for_root(Workspace* self, Cx* cx) @private {
 
 fn void lsp_configure_tab_editor(Tab* tab, kit::Editor* ed, bool lsp_enabled) @private {
 	bool c3 = is_lsp_tab(tab);
-	// shortcut: qbui gap kit::Editor completion has no external provider API, remove when qbui has it
+	ed.app_completes = c3 && lsp_enabled;
+	ed.complete_after = ".:";
 	ed.complete_words = !(c3 && lsp_enabled);
-	if (c3 && lsp_enabled) {
-		remove_keymap_action(&ed.keymap, kit::EditorAction.COMPLETE);
-	}
 }
 
 fn void lsp_tab_opened(Workspace* self, Cx* cx, Tab* tab) @private {
@@ -501,8 +420,6 @@ fn void lsp_tab_saved(Workspace* self, Cx* cx, Tab* tab) @private {
 }
 
 fn void lsp_tab_closed(Workspace* self, Cx* cx, Tab* tab) @private {
-	if (self.lsp.completion.open && self.lsp.completion.tab_id == tab.id) close_lsp_completion(self, cx);
-	if (self.lsp.hover.open && self.lsp.hover.tab_id == tab.id) close_lsp_hover(self);
 	if (!self.lsp.client || !tab.syntax || !tab.syntax.lsp_opened || !tab.path.len) return;
 	@pool() {
 		String uri = lsp::path_to_uri(tmem, tab.path);
@@ -512,29 +429,9 @@ fn void lsp_tab_closed(Workspace* self, Cx* cx, Tab* tab) @private {
 }
 
 fn void lsp_on_editor_changed(Workspace* self, Cx* cx, Tab* tab) @private {
-	if (self.lsp.hover.open && self.lsp.hover.tab_id == tab.id) close_lsp_hover(self);
 	if (!is_lsp_tab(tab)) return;
 	tab.syntax.lsp_dirty = true;
 	lsp_schedule_sync(self, cx);
-
-	kit::Editor* ed = tab.editor.get(cx)!!;
-	sz caret = primary_caret(ed);
-	if (self.lsp.completion.open && self.lsp.completion.tab_id == tab.id) {
-		if (caret < self.lsp.completion.anchor_offset) {
-			close_lsp_completion(self, cx);
-		} else {
-			refilter_lsp_completion(self, ed);
-		}
-	}
-
-	// Auto-trigger completion on LSP trigger characters (`.` or `:`).
-	if (self.lsp.client && self.lsp.client.is_ready() && caret > 0) {
-		char[1] ch = { ed.buffer.text.byte_at(caret - 1) };
-		String s = (String)ch[..];
-		if (self.lsp.client.is_trigger_char(s)) {
-			request_tab_completion(self, cx, tab, s);
-		}
-	}
 }
 
 fn void lsp_schedule_sync(Workspace* self, Cx* cx) @private {
@@ -595,6 +492,19 @@ fn void request_tab_completion(Workspace* self, Cx* cx, Tab* tab, String trigger
 	};
 }
 
+fn void request_tab_hover(Workspace* self, Cx* cx, Tab* tab, sz byte_offset) @private {
+	lsp_sync_tab_now(self, cx, tab);
+	kit::Editor* ed = tab.editor.get(cx)!!;
+	lsp::Position pos = offset_to_lsp_position(&ed.buffer.text, byte_offset);
+	@pool() {
+		String uri = lsp::path_to_uri(tmem, tab.path);
+		if (try req_id = self.lsp.client.request_hover(uri, pos)) {
+			self.lsp.hover_req_id = req_id;
+			self.lsp.hover_tab_id = tab.id;
+		}
+	};
+}
+
 fn void apply_lsp_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 	switch (ev.kind) {
 		case INITIALIZED:
@@ -612,8 +522,6 @@ fn void apply_lsp_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 			apply_hover_event(self, cx, ev);
 		case SERVER_EXITED:
 			logging::warn("ccu-lsp process exited");
-			close_lsp_completion(self, cx);
-			close_lsp_hover(self);
 		case ERROR:
 			logging::warn("ccu-lsp request %d error: %s", ev.request_id, ev.error_message);
 	}
@@ -685,28 +593,48 @@ fn void apply_completion_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @priv
 	if (ev.request_id != self.lsp.completion_req_id) return;
 	Tab* active = self.active_tab();
 	if (!active || active.id != self.lsp.completion_tab_id) return;
-	if (!ev.completions.len()) {
-		close_lsp_completion(self, cx);
-		return;
-	}
-
 	kit::Editor* ed = active.editor.get(cx)!!;
 	sz caret = primary_caret(ed);
-	sz start = word_prefix_start(&ed.buffer.text, caret);
-
-	clear_completion_items(&self.lsp.completion);
-	foreach (&ci : ev.completions) self.lsp.completion.items.push(ci.clone(mem));
-	self.lsp.completion.tab_id = active.id;
-	self.lsp.completion.anchor_offset = start;
-	self.lsp.completion.scroll = { };
-	self.lsp.completion.revealing = false;
-	refilter_lsp_completion(self, ed);
-	if (self.lsp.completion.filtered.len() > 0) {
-		self.lsp.completion.open = true;
-		suppress_completion_nav_keys(active, ed);
-	} else {
-		close_lsp_completion(self, cx);
+	sz from = word_prefix_start(&ed.buffer.text, caret);
+	if (ev.completions.len() > 0 && ev.completions[0].has_text_edit) {
+		sz edit_from = lsp_position_to_offset(&ed.buffer.text, ev.completions[0].text_edit_range.start);
+		from = math::clamp(edit_from, (sz)0, caret);
 	}
+
+	@pool() {
+		String prefix = ed.buffer.text.copy(tmem, from, caret);
+		String lower_prefix = prefix.to_lower_tcopy();
+		List{kit::Completion} items;
+		items.tinit();
+		collect_matching_completions(ev.completions.array_view(), prefix, lower_prefix, &items);
+		ed.show_completions(items.array_view(), from);
+	};
+	(void)active.editor.notify(cx);
+}
+
+fn void collect_matching_completions(
+	lsp::CompletionItem[] src,
+	String prefix,
+	String lower_prefix,
+	List{kit::Completion}* out
+) @private {
+	for (int pass = 0; pass < 3 && out.len() < kit::COMPLETION_LIMIT; pass++) {
+		foreach (&ci : src) {
+			if (out.len() >= kit::COMPLETION_LIMIT) break;
+			if (!completion_matches_pass(ci.label, prefix, lower_prefix, pass)) continue;
+			String insert_text = ci.has_text_edit ? ci.text_edit_new_text : ci.insert_text;
+			out.push({ .label = ci.label, .detail = first_line_view(ci.detail), .insert = insert_text });
+		}
+		if (!prefix.len) break;
+	}
+}
+
+fn bool completion_matches_pass(String label, String prefix, String lower_prefix, int pass) @private {
+	if (!prefix.len) return pass == 0;
+	if (pass == 0) return label.starts_with(prefix);
+	String low = label.to_lower_tcopy();
+	if (pass == 1) return !label.starts_with(prefix) && low.starts_with(lower_prefix);
+	return !low.starts_with(lower_prefix) && low.contains(lower_prefix);
 }
 
 fn void apply_definition_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
@@ -729,16 +657,32 @@ fn void apply_hover_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 	if (ev.request_id != self.lsp.hover_req_id) return;
 	Tab* active = self.active_tab();
 	if (!active || active.id != self.lsp.hover_tab_id) return;
-	String text = ev.hover.contents.trim();
-	if (!text.len) {
-		close_lsp_hover(self);
-		self.set_status("No hover information");
-		return;
+	kit::Editor* ed = active.editor.get(cx)!!;
+	@pool() {
+		String formatted = format_hover_plain(tmem, ev.hover.contents);
+		ed.show_hover(formatted);
+	};
+	(void)active.editor.notify(cx);
+}
+
+fn String format_hover_plain(Allocator allocator, String markdown) @private {
+	String trimmed = markdown.trim();
+	if (!trimmed.len) return "";
+	DString out;
+	out.init(allocator);
+	sz pos = 0;
+	while (pos < trimmed.len) {
+		sz nl = pos;
+		while (nl < trimmed.len && trimmed[nl] != '\n') nl++;
+		String line = trimmed[pos:nl - pos].trim_right("\r");
+		pos = nl < trimmed.len ? nl + 1 : trimmed.len;
+		if (line.trim().starts_with("```")) continue;
+		if (out.len()) out.append_char('\n');
+		out.append(line);
 	}
-	replace_string(&self.lsp.hover.contents, text);
-	self.lsp.hover.tab_id = active.id;
-	self.lsp.hover.open = true;
-	self.lsp.hover.scroll = { };
+	String result = out.str_view().trim().copy(allocator);
+	out.free();
+	return result;
 }
 
 fn void jump_tab_to_position(Workspace* self, Cx* cx, Tab* tab, lsp::Position pos) @private {
@@ -748,8 +692,6 @@ fn void jump_tab_to_position(Workspace* self, Cx* cx, Tab* tab, lsp::Position po
 		reveal_editor_caret(ed, cx);
 	};
 	tab.syntax.pending_reveal = true;
-	close_lsp_hover(self);
-	close_lsp_completion(self, cx);
 	cx.focus(tab.editor);
 }
 
@@ -774,100 +716,12 @@ fn void reveal_editor_caret(kit::Editor* ed, Cx* cx) @private {
 	};
 }
 
-fn void refilter_lsp_completion(Workspace* self, kit::Editor* ed) @private {
-	self.lsp.completion.filtered.clear();
-	sz caret = primary_caret(ed);
-	sz anchor = math::min(self.lsp.completion.anchor_offset, caret);
-	@pool() {
-		String prefix = ed.buffer.text.copy(tmem, anchor, caret);
-		String lower_prefix = prefix.to_lower_tcopy();
-		// Exact/case-insensitive prefix matches first, then substring matches.
-		foreach (i, &ci : self.lsp.completion.items) {
-			if (!prefix.len || ci.label.starts_with(prefix)) {
-				self.lsp.completion.filtered.push(i);
-			}
-		}
-		if (prefix.len) {
-			foreach (i, &ci : self.lsp.completion.items) {
-				if (ci.label.starts_with(prefix)) continue;
-				if (ci.label.to_lower_tcopy().starts_with(lower_prefix)) {
-					self.lsp.completion.filtered.push(i);
-				}
-			}
-			foreach (i, &ci : self.lsp.completion.items) {
-				String low = ci.label.to_lower_tcopy();
-				if (low.starts_with(lower_prefix)) continue;
-				if (low.contains(lower_prefix)) self.lsp.completion.filtered.push(i);
-			}
-		}
-	};
-	self.lsp.completion.selected = 0;
-	self.lsp.completion.scroll = { };
-	self.lsp.completion.revealing = false;
-	if (!self.lsp.completion.filtered.len()) self.lsp.completion.open = false;
-}
-
-fn void close_lsp_completion(Workspace* self, Cx* cx) @private {
-	if (self.lsp.completion.tab_id) {
-		sz idx = find_tab_by_id(self, self.lsp.completion.tab_id);
-		if (idx >= 0) {
-			Tab* tab = &self.tabs[idx];
-			if (try ed = tab.editor.get(cx)) restore_completion_nav_keys(tab, ed);
-		}
-	}
-	self.lsp.completion.open = false;
-	self.lsp.completion.tab_id = 0;
-	self.lsp.completion.selected = 0;
-	clear_completion_items(&self.lsp.completion);
-}
-
-fn void close_lsp_hover(Workspace* self) @private {
-	self.lsp.hover.open = false;
-	self.lsp.hover.tab_id = 0;
-	replace_string(&self.lsp.hover.contents, "");
-}
-
-fn void clear_completion_items(LspCompletion* comp) @private {
-	foreach (&ci : comp.items) ci.free(mem);
-	comp.items.clear();
-	comp.filtered.clear();
-}
-
 fn void clear_diagnostic_map(HashMap{String, List{lsp::Diagnostic}}* map) @private {
 	map.@each(; String k, List{lsp::Diagnostic} list) {
 		foreach (&d : list) d.free(mem);
 		list.free();
 	};
 	map.clear();
-}
-
-fn void suppress_completion_nav_keys(Tab* tab, kit::Editor* ed) @private {
-	if (!tab || !tab.syntax || tab.syntax.keymap_suppressed) return;
-	// shortcut: qbui gap kit::Editor completion has no external provider API, remove when qbui has it
-	remove_keymap_action(&ed.keymap, kit::EditorAction.UP);
-	remove_keymap_action(&ed.keymap, kit::EditorAction.DOWN);
-	remove_keymap_action(&ed.keymap, kit::EditorAction.NEWLINE);
-	remove_keymap_action(&ed.keymap, kit::EditorAction.TAB);
-	tab.syntax.keymap_suppressed = true;
-}
-
-fn void restore_completion_nav_keys(Tab* tab, kit::Editor* ed) @private {
-	if (!tab || !tab.syntax || !tab.syntax.keymap_suppressed) return;
-	(void)ed.keymap.bind("up", kit::EditorAction.UP);
-	(void)ed.keymap.bind("down", kit::EditorAction.DOWN);
-	(void)ed.keymap.bind("enter", kit::EditorAction.NEWLINE);
-	(void)ed.keymap.bind("tab", kit::EditorAction.TAB);
-	tab.syntax.keymap_suppressed = false;
-}
-
-fn void remove_keymap_action(qbui::keymap::Keymap{kit::EditorAction}* km, kit::EditorAction action) @private {
-	for (sz i = 0; i < km.bindings.len();) {
-		if (km.bindings[i].action == action) {
-			km.bindings.remove_at(i);
-		} else {
-			i++;
-		}
-	}
 }
 
 fn sz word_prefix_start(rope::Rope* r, sz caret) @private {
@@ -878,33 +732,6 @@ fn sz word_prefix_start(rope::Rope* r, sz caret) @private {
 
 fn bool is_ident_byte(char c) @private {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
-}
-
-fn float[3] caret_anchor_in_editor(kit::Editor* ed, Cx* cx) @private {
-	if (!ed || !cx.app.fonts.loaded) return { 0, 0, 20 };
-	sz caret = primary_caret(ed);
-	rope::Rope* r = &ed.buffer.text;
-	sz line = r.line_of(caret);
-	sz line_start = r.line_start(line);
-	sz line_end = line + 1 < r.line_count() ? r.line_start(line + 1) - 1 : r.len();
-	float row_h = ed.row_height > 0 ? ed.row_height : 20;
-	float top = ed.rows.len() == r.line_count() ? ed.rows.top(line) : (float)line * row_h;
-	@pool() {
-		String line_text = r.copy(tmem, line_start, line_end);
-		Style st = {
-			.font = ed.font,
-			.font_size = ed.font_size ?: cx.theme().font_size.md,
-			.line_height = ed.look.own_box ? ed.look.box.line_height : 0,
-		};
-		float wrap_w = ed.wrap_width > 0 ? ed.wrap_width : float::inf;
-		TextLayout layout = cx.app.layout_text(line_text, wrap_w, st);
-		float[<2>] p = layout.position_of(caret - line_start);
-		return {
-			math::max(0f, ed.text_left + p.x - ed.scroll.x),
-			math::max(0f, ed.text_top + top + p.y - ed.scroll.y),
-			row_h,
-		};
-	};
 }
 
 fn void render_diagnostic_gutter(Workspace* self, Cx* cx, Theme* t, Tab* tab, kit::Editor* ed) @private {
@@ -952,149 +779,6 @@ fn void render_diagnostic_gutter(Workspace* self, Cx* cx, Theme* t, Tab* tab, ki
 			};
 		}
 	};
-}
-
-fn void render_lsp_completion_popup(Workspace* self, Cx* cx, Theme* t, Tab* tab, kit::Editor* ed) @private {
-	LspCompletion* comp = &self.lsp.completion;
-	if (!comp.open || !tab || comp.tab_id != tab.id || !comp.filtered.len()) return;
-	float[3] anchor = caret_anchor_in_editor(ed, cx);
-	sz count = comp.filtered.len();
-	float pad = t.space / 2;
-	float content_h = (float)count * COMPLETION_ROW_HEIGHT + pad * 2;
-	float list_h = math::min(content_h, COMPLETION_MAX_HEIGHT);
-	if (comp.revealing) {
-		if (!comp.scroll.view_h) comp.scroll.view_h = list_h;
-		comp.scroll.reveal(0, pad + (float)comp.selected * COMPLETION_ROW_HEIGHT, 1, COMPLETION_ROW_HEIGHT);
-		comp.revealing = false;
-	}
-
-	Style popup_style = {
-		.flex = COLUMN,
-		.w = 340,
-		.bg = t.popover,
-		.border = 1,
-		.border_color = t.border,
-		.rounded = t.radius.md,
-		.shadow = t.shadow,
-		.clip = true,
-	};
-	// shortcut: qbui gap kit::Editor completion has no external provider API, remove when qbui has it
-	cx.@popup(
-		{ .x = anchor[0], .y = anchor[1], .w = 2, .h = anchor[2], .side = BELOW, .gap = 2 },
-		popup_style,
-		cx.on_dismiss(&Workspace.dismiss_completion)
-	) {
-		Style list_style = {
-			.h = list_h,
-			.py = pad,
-			.scroll_bar = { .width = 6, .color = t.muted.alpha(72) },
-		};
-		cx.@uniform_list(&comp.scroll, count, COMPLETION_ROW_HEIGHT, list_style ; sz row) {
-			sz item_idx = comp.filtered[row];
-			lsp::CompletionItem* ci = &comp.items[item_idx];
-			bool active = row == comp.selected;
-			Style row_style = {
-				.flex = ROW,
-				.align = CENTER,
-				.h = COMPLETION_ROW_HEIGHT,
-				.px = t.space * 2,
-				.gap = t.space * 2,
-				.bg = active ? t.selection : { },
-				.hover = { .bg = active ? t.selection : t.hover },
-				.cursor = POINTER,
-			};
-			cx.@div(row_style, cx.on_click(&Workspace.completion_accept_row, (usz)row)) {
-				String badge = completion_kind_tag(ci.kind);
-				cx.text(
-					badge,
-					{ .w = 22, .color = completion_kind_color(t, ci.kind), .font_size = t.font_size.sm, .nowrap = true }
-				);
-				cx.text(ci.label, { .font = self.font, .font_size = t.font_size.sm, .color = t.text, .nowrap = true });
-				if (ci.detail.len) {
-					cx.text(
-						first_line_view(ci.detail),
-						{ .color = t.muted, .font_size = t.font_size.sm, .ellipsis = true, .grow = 1 }
-					);
-				}
-			};
-		};
-	};
-}
-
-fn void render_lsp_hover_popup(Workspace* self, Cx* cx, Theme* t, Tab* tab, kit::Editor* ed) @private {
-	LspHover* hover = &self.lsp.hover;
-	if (!hover.open || !tab || hover.tab_id != tab.id || !hover.contents.len) return;
-	if (primary_caret(ed) != hover.caret_offset) {
-		close_lsp_hover(self);
-		return;
-	}
-	float[3] anchor = caret_anchor_in_editor(ed, cx);
-	Style popup_style = {
-		.flex = COLUMN,
-		.max_w = 540,
-		.max_h = 280,
-		.p = t.space * 2.5f,
-		.gap = t.space * 1.5f,
-		.bg = t.popover,
-		.border = 1,
-		.border_color = t.border,
-		.rounded = t.radius.md,
-		.shadow = t.shadow,
-		.scroll = &hover.scroll,
-		.scroll_bar = { .width = 6, .color = t.muted.alpha(72) },
-	};
-	// shortcut: qbui gap kit::Editor has no pointer-hover or hover popup API, remove when qbui has it
-	cx.@popup(
-		{ .x = anchor[0], .y = anchor[1], .w = 2, .h = anchor[2], .side = BELOW, .gap = 4 },
-		popup_style,
-		cx.on_dismiss(&Workspace.dismiss_hover)
-	) {
-		render_hover_markdown(self, cx, t, hover.contents);
-	};
-}
-
-fn void render_hover_markdown(Workspace* self, Cx* cx, Theme* t, String text) @private {
-	sz pos = 0;
-	while (pos < text.len) {
-		if (try fence = text[pos..].index_of("```")) {
-			String prose = text[pos:fence].trim();
-			if (prose.len) {
-				cx.text(prose, { .color = t.text, .font_size = t.font_size.sm, .max_w = 500 });
-			}
-			sz after_open = pos + fence + 3;
-			while (after_open < text.len && text[after_open] != '\n') after_open++;
-			if (after_open < text.len && text[after_open] == '\n') after_open++;
-			sz close_pos = text.len;
-			if (try end_fence = text[after_open..].index_of("```")) {
-				close_pos = after_open + end_fence;
-				pos = close_pos + 3;
-				while (pos < text.len && (text[pos] == '\r' || text[pos] == '\n')) pos++;
-			} else {
-				pos = text.len;
-			}
-			String code = text[after_open:close_pos - after_open].trim_right("\r\n");
-			if (code.len) {
-				cx.@div(
-					{
-						.px = t.space * 2,
-						.py = t.space * 1.5f,
-						.bg = t.surface,
-						.border = 1,
-						.border_color = t.border,
-						.rounded = t.radius.sm,
-					}
-				) {
-					cx.text(code, { .font = self.font, .font_size = t.font_size.sm, .color = t.text, .max_w = 490 });
-				};
-			}
-		} else {
-			String rest = text[pos..].trim();
-			if (rest.len) {
-				cx.text(rest, { .color = t.text, .font_size = t.font_size.sm, .max_w = 500 });
-			}
-			break;
-		}
-	}
 }
 
 fn void overlay_diagnostic_runs(
@@ -1195,49 +879,6 @@ fn Lucide diagnostic_icon(lsp::DiagnosticSeverity sev) @private {
 		case WARNING: return Lucide.TRIANGLE_ALERT;
 		case INFORMATION: return Lucide.INFO;
 		case HINT: return Lucide.INFO;
-	}
-}
-
-fn String completion_kind_tag(int kind) @private {
-	switch (kind) {
-		case 2:
-		case 3:
-		case 4: return "fn";
-		case 5:
-		case 10: return "fld";
-		case 6: return "var";
-		case 7:
-		case 8:
-		case 22:
-		case 23: return "ty";
-		case 9: return "mod";
-		case 13:
-		case 20: return "en";
-		case 14: return "kw";
-		case 15: return "sn";
-		case 21: return "con";
-		default: return "sym";
-	}
-}
-
-fn Color completion_kind_color(Theme* t, int kind) @private {
-	syntax::SyntaxPalette p = syntax_palette(t);
-	switch (kind) {
-		case 2:
-		case 3:
-		case 4: return p.function;
-		case 5:
-		case 10: return p.property;
-		case 7:
-		case 8:
-		case 13:
-		case 22:
-		case 23: return p.type;
-		case 9: return p.module_name;
-		case 14: return p.keyword;
-		case 20:
-		case 21: return p.constant;
-		default: return t.muted;
 	}
 }
 

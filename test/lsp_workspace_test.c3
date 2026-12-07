@@ -83,7 +83,7 @@ fn bool has_gutter_icon(Element* e) {
 }
 
 module qbed_lsp_test @test;
-import kit_candidates::lsp, qbed, qbui, qbui::entity, qbui::kit, rope, std::io::file, std::io::path, std::os::env, std::thread;
+import kit_candidates::lsp, qbed, qbui, qbui::entity, qbui::kit, rope, std::io::file, std::io::path, std::os::env, std::thread, std::time;
 
 fn void lsp_position_and_canonical_key_helpers_round_trip() {
 	rope::Buffer buf = rope::buffer(mem, "fn a()\n\u3042\U0001F600x\nend");
@@ -134,7 +134,43 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 
 		if (!qbed_lsp_test::wait_for_lsp_ready(&app, ws)) return; // skip cleanly if ccu-lsp is not on PATH
 
-		// 1. Hover at `add_one` (line 3, col 10) via primary+k.
+		// 1. Pointer hover via kit::on_hover_asked after kit::HOVER_DELAY on `add_one`.
+		{
+			Element* call_line = qbed_lsp_test::find_text_containing(app.root_tree(), "add_one(41)");
+			test::@check(call_line != null, "could not find add_one call line in tree");
+			kit::Editor* hover_ed = ws.get(&app)!!.active_editor().get(&app)!!;
+			Style line_style = {
+				.font = hover_ed.font,
+				.font_size = hover_ed.font_size ?: app.theme.font_size.md,
+				.line_height = hover_ed.look.own_box ? hover_ed.look.box.line_height : 0,
+			};
+			TextLayout layout = app.layout_text(call_line.text, float::inf, line_style);
+			float hx = call_line.rect.x + layout.position_of(10).x; // inside `add_one`
+			float hy = call_line.rect.y + call_line.rect.h / 2;
+
+			app.set_time((Duration)1_000_000);
+			app.pointer({ .kind = POINTER_MOVE, .x = hx, .y = hy });
+			qbed_lsp_test::@step_lsp(&app);
+
+			app.set_time((Duration)1_000_000 + kit::HOVER_DELAY + qbui::ms(10));
+			bool got_hover = false;
+			for (int i = 0; i < 120 && !got_hover; i++) {
+				qbed_lsp_test::pump_tasks(&app);
+				kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
+				if (ed.hover_text.len > 0) got_hover = true;
+				if (!got_hover) thread::sleep_ms(20);
+			}
+			test::@check(got_hover, "editor hover popup did not open after pointer dwell");
+			kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
+			test::@check(ed.hover_text.contains("add_one"));
+			test::@check(qbed_lsp_test::find_text_containing(app.root_tree(), "Adds one to n.") != null);
+
+			// Escape / editor action dismisses hover.
+			qbed_lsp_test::press_key(&app, ESCAPE);
+			test::eq(ws.get(&app)!!.active_editor().get(&app)!!.hover_text.len, 0);
+		}
+
+		// 2. Go to definition across files via F12 (jumps from main.c3 to helper.c3 line 3).
 		{
 			kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
 			sz off = qbed::lsp_position_to_offset(&ed.buffer.text, { 3, 10 });
@@ -142,24 +178,6 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			(void)ws.get(&app)!!.active_editor().notify(&app);
 			qbed_lsp_test::@step_lsp(&app);
 
-			qbed_lsp_test::press_key(&app, (Key)'k', { .cmd = env::DARWIN, .ctrl = !env::DARWIN });
-			bool got_hover = false;
-			for (int i = 0; i < 120 && !got_hover; i++) {
-				qbed_lsp_test::pump_tasks(&app);
-				if (ws.get(&app)!!.lsp.hover.open) got_hover = true;
-				if (!got_hover) thread::sleep_ms(20);
-			}
-			test::@check(got_hover, "hover popup did not open");
-			test::@check(ws.get(&app)!!.lsp.hover.contents.contains("add_one"));
-			test::@check(qbed_lsp_test::find_text_containing(app.root_tree(), "Adds one to n.") != null);
-
-			// Escape dismisses hover.
-			qbed_lsp_test::press_key(&app, ESCAPE);
-			test::@check(!ws.get(&app)!!.lsp.hover.open);
-		}
-
-		// 2. Go to definition across files via F12 (jumps from main.c3 to helper.c3 line 3).
-		{
 			qbed_lsp_test::press_key(&app, F12);
 			bool jumped = false;
 			for (int i = 0; i < 120 && !jumped; i++) {
@@ -180,7 +198,7 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			test::@check(ws.get(&app)!!.active_path().ends_with("main.c3"));
 		}
 
-		// 3. Completion via Ctrl+Space and acceptance via Enter.
+		// 3. App-supplied completion via Ctrl+Space (kit::on_completion_asked -> editor.show_completions) and Enter.
 		{
 			kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
 			ed.set_text("module demo;\n\nfn int main() {\n\treturn add_\n}\n");
@@ -193,22 +211,22 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			bool got_comp = false;
 			for (int i = 0; i < 120 && !got_comp; i++) {
 				qbed_lsp_test::pump_tasks(&app);
-				if (ws.get(&app)!!.lsp.completion.open) got_comp = true;
+				if (ws.get(&app)!!.active_editor().get(&app)!!.completing) got_comp = true;
 				if (!got_comp) thread::sleep_ms(20);
 			}
-			test::@check(got_comp, "completion popup did not open");
+			test::@check(got_comp, "editor completion popup did not open");
 			test::@check(qbed_lsp_test::find_text_containing(app.root_tree(), "add_one") != null);
 
-			// Select `add_one` if not already row 0, then press Enter to accept.
-			qbed::LspCompletion* comp = &ws.get(&app)!!.lsp.completion;
-			foreach (i, item_idx : comp.filtered) {
-				if (comp.items[item_idx].label == "add_one") {
-					comp.selected = i;
+			// Select `add_one` if not already row 0, then let Editor handle Enter to accept it.
+			kit::Editor* comp_ed = ws.get(&app)!!.active_editor().get(&app)!!;
+			foreach (i, &m : comp_ed.matches) {
+				if (m.label == "add_one") {
+					comp_ed.chosen = i;
 					break;
 				}
 			}
 			qbed_lsp_test::press_key(&app, ENTER);
-			test::@check(!ws.get(&app)!!.lsp.completion.open);
+			test::@check(!ws.get(&app)!!.active_editor().get(&app)!!.completing);
 			String updated = ws.get(&app)!!.active_editor().get(&app)!!.text(tmem);
 			test::@check(updated.contains("return add_one"), "completion acceptance did not insert add_one");
 		}
