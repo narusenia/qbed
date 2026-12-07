@@ -101,6 +101,18 @@ fn Element* find_gutter_icon_on_row(Element* e, Element* line_number, float row_
 module qbed_lsp_test @test;
 import kit_candidates::lsp, qbed, qbui, qbui::entity, qbui::kit, rope, std::io::file, std::io::path, std::os::env, std::thread, std::time;
 
+fn void completion_kind_icons_map_lsp_symbol_kinds() {
+	test::eq(qbed::completion_kind_icon(3).svg, qbui::icon(Lucide.SQUARE_FUNCTION).svg);
+	test::eq(qbed::completion_kind_icon(6).svg, qbui::icon(Lucide.VARIABLE).svg);
+	test::eq(qbed::completion_kind_icon(22).svg, qbui::icon(Lucide.BOX).svg);
+	test::eq(qbed::completion_kind_icon(9).svg, qbui::icon(Lucide.PACKAGE).svg);
+	test::eq(qbed::completion_kind_icon(14).svg, qbui::icon(Lucide.KEY).svg);
+	test::eq(qbed::completion_kind_icon(21).svg, qbui::icon(Lucide.HASH).svg);
+	test::eq(qbed::completion_kind_icon(13).svg, qbui::icon(Lucide.LIST).svg);
+	test::eq(qbed::completion_kind_icon(5).svg, qbui::icon(Lucide.TAG).svg);
+	test::@check(qbed::completion_kind_icon(0).is_empty());
+}
+
 fn void lsp_position_and_canonical_key_helpers_round_trip() {
 	rope::Buffer buf = rope::buffer(mem, "fn a()\n\u3042\U0001F600x\nend");
 	defer buf.free();
@@ -237,6 +249,7 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			foreach (i, &m : comp_ed.matches) {
 				if (m.label == "add_one") {
 					comp_ed.chosen = i;
+					test::@check(!m.icon.is_empty(), "LSP completion item should carry a symbol-kind icon");
 					break;
 				}
 			}

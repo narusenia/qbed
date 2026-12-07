@@ -629,6 +629,35 @@ fn void apply_completion_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @priv
 	(void)active.editor.notify(cx);
 }
 
+<* Map an LSP CompletionItemKind value (1..25) to a symbol-kind icon, or the zero Icon when unspecified. *>
+fn Icon completion_kind_icon(int kind) {
+	switch (kind) {
+		case 1: return qbui::icon(Lucide.FILE_TEXT);
+		case 2:
+		case 3:
+		case 4: return qbui::icon(Lucide.SQUARE_FUNCTION);
+		case 5:
+		case 10: return qbui::icon(Lucide.TAG);
+		case 6: return qbui::icon(Lucide.VARIABLE);
+		case 7:
+		case 22: return qbui::icon(Lucide.BOX);
+		case 8: return qbui::icon(Lucide.BRACES);
+		case 9: return qbui::icon(Lucide.PACKAGE);
+		case 11:
+		case 12:
+		case 20:
+		case 21: return qbui::icon(Lucide.HASH);
+		case 13: return qbui::icon(Lucide.LIST);
+		case 14: return qbui::icon(Lucide.KEY);
+		case 15: return qbui::icon(Lucide.BRACES);
+		case 17: return qbui::icon(Lucide.FILE);
+		case 18: return qbui::icon(Lucide.EXTERNAL_LINK);
+		case 19: return qbui::icon(Lucide.FOLDER);
+		case 25: return qbui::icon(Lucide.TYPE);
+		default: return { };
+	}
+}
+
 fn void collect_matching_completions(
 	lsp::CompletionItem[] src,
 	String prefix,
@@ -640,7 +669,14 @@ fn void collect_matching_completions(
 			if (out.len() >= kit::COMPLETION_LIMIT) break;
 			if (!completion_matches_pass(ci.label, prefix, lower_prefix, pass)) continue;
 			String insert_text = ci.has_text_edit ? ci.text_edit_new_text : ci.insert_text;
-			out.push({ .label = ci.label, .detail = first_line_view(ci.detail), .insert = insert_text });
+			out.push(
+				{
+					.label = ci.label,
+					.detail = first_line_view(ci.detail),
+					.insert = insert_text,
+					.icon = completion_kind_icon(ci.kind),
+				}
+			);
 		}
 		if (!prefix.len) break;
 	}
