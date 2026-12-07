@@ -1,4 +1,4 @@
-// Dock panel definitions, default JSON layout, config-folder persistence and panel toggle helpers.
+// Dock panel definitions, default JSON layout, config-folder persistence and panel visibility helpers.
 module qbed;
 import qbed::logging, qbui, qbui::kit, qbui::kit::headless, std::io::file, std::io::path, std::os::env;
 
@@ -14,27 +14,18 @@ const String PANEL_PROBLEMS = "problems";
 <* Panel id for the workspace activity log in the dock. *>
 const String PANEL_OUTPUT = "output";
 
-<* Panels registered in a workspace's `kit::Dock`, as `{ id, title }` pairs. *>
-// shortcut: qbui gap kit::Dock always renders a tab strip on every group (no chrome-less center panel), remove when qbui has it
-const String[2][*] DOCK_PANELS = {
-	{ PANEL_FILES, "Files" },
-	{ PANEL_EDITOR, "Editor" },
-	{ PANEL_PROBLEMS, "Problems" },
-	{ PANEL_OUTPUT, "Output" },
-};
-
 <* Default share of the dock width given to the left Files panel. *>
 const float DEFAULT_FILES_SHARE = 0.22f;
 
 <* Default share of the right column height given to the Editor panel above the bottom panels. *>
 const float DEFAULT_EDITOR_SHARE = 0.76f;
 
-<* Default dock layout: Files on the left, Editor above Problems and Output. *>
+<* Default dock layout: Files on the left, center Editor above hidden Problems and Output panels. *>
 const String DEFAULT_LAYOUT = `{"split": "row", "share": 0.22,
 	"first": {"tabs": ["files"], "shown": "files"},
 	"second": {"split": "column", "share": 0.76,
 		"first": {"tabs": ["editor"], "shown": "editor"},
-		"second": {"tabs": ["problems", "output"], "shown": "problems"}}}`;
+		"second": {"tabs": ["problems", "output"], "shown": "problems", "hidden": ["problems", "output"]}}}`;
 
 <* Path to qbed's saved dock layout file inside the user's config folder, allocated in `allocator`. *>
 fn String? layout_file_path(Allocator allocator) {
@@ -98,93 +89,30 @@ fn bool save_dock_layout(kit::Dock* dock, String file_path = "") {
 <* Create a workspace `kit::Dock` with all panels registered, loaded from `saved_layout` or `DEFAULT_LAYOUT`. *>
 fn kit::Dock make_dock(String saved_layout = "") {
 	kit::Dock dock = kit::dock();
-	foreach (panel : DOCK_PANELS) dock.add(panel[0], panel[1]);
+	dock.add_center(PANEL_EDITOR);
+	dock.add(PANEL_FILES, "Files", qbui::icon(Lucide.FOLDER));
+	dock.add(PANEL_PROBLEMS, "Problems", qbui::icon(Lucide.TRIANGLE_ALERT));
+	dock.add(PANEL_OUTPUT, "Output", qbui::icon(Lucide.TERMINAL));
 	if (!saved_layout.len || @catch(dock.load(saved_layout)) != (fault) { }) {
 		dock.load(DEFAULT_LAYOUT)!!;
 	}
 	return dock;
 }
 
-<* Whether the panel with `panel_id` is currently docked outside the Editor panel's group. *>
-fn bool dock_panel_separate(kit::Dock* dock, String panel_id) {
+<* Whether the panel with `panel_id` is currently showing in `dock`. *>
+fn bool dock_panel_showing(kit::Dock* dock, String panel_id) {
 	int panel = dock.find(panel_id);
-	int editor = dock.find(PANEL_EDITOR);
-	if (panel < 0 || editor < 0) return false;
-	return dock.panels[panel].group != dock.panels[editor].group;
+	return panel >= 0 && dock.showing(panel);
 }
 
-<* Whether either bottom panel (Problems or Output) is currently docked outside the Editor panel's group. *>
-fn bool dock_bottom_open(kit::Dock* dock) {
-	return dock_panel_separate(dock, PANEL_PROBLEMS) || dock_panel_separate(dock, PANEL_OUTPUT);
-}
-
-<* Make the panel with `panel_id` the active tab in its current dock group. *>
+<* Show the panel with `panel_id` in `dock`, restoring it to its group. *>
 fn void dock_show_panel(kit::Dock* dock, String panel_id) {
 	int panel = dock.find(panel_id);
-	if (panel < 0) return;
-	dock.nodes[dock.panels[panel].group].shown = panel;
+	if (panel >= 0) dock.set_hidden(panel, false);
 }
 
-<*
- Ensure the Files panel is visible: split it out to the left of the dock when tucked with Editor, or select its tab
- in its current group.
-*>
-fn void dock_reveal_files(kit::Dock* dock) {
-	int files = dock.find(PANEL_FILES);
-	if (files < 0) return;
-	if (!dock_panel_separate(dock, PANEL_FILES)) {
-		dock_split_files_left(dock, files);
-		return;
-	}
-	dock.nodes[dock.panels[files].group].shown = files;
-}
-
-<*
- Toggle the Files sidebar panel: move it into the Editor group (keeping Editor shown) when docked separately, or split
- it back out to the left of the dock when tucked with Editor.
-*>
-fn void dock_toggle_files(kit::Dock* dock) {
-	// shortcut: qbui gap kit::Dock panels cannot be hidden or collapsed, remove when qbui has it
-	int files = dock.find(PANEL_FILES);
-	int editor = dock.find(PANEL_EDITOR);
-	if (files < 0 || editor < 0) return;
-	if (dock.panels[files].group != dock.panels[editor].group) {
-		int ed_group = dock.panels[editor].group;
-		dock.move(files, ed_group, MIDDLE);
-		dock.nodes[ed_group].shown = editor;
-		return;
-	}
-	dock_split_files_left(dock, files);
-}
-
-<*
- Toggle the bottom Problems/Output panels: move them into the Editor group (keeping Editor shown) when docked
- separately, or split them back below the Editor group when tucked with Editor.
-*>
-fn void dock_toggle_bottom(kit::Dock* dock) {
-	// shortcut: qbui gap kit::Dock panels cannot be hidden or collapsed, remove when qbui has it
-	int problems = dock.find(PANEL_PROBLEMS);
-	int output = dock.find(PANEL_OUTPUT);
-	int editor = dock.find(PANEL_EDITOR);
-	if (problems < 0 || output < 0 || editor < 0) return;
-	int ed_group = dock.panels[editor].group;
-	if (dock.panels[problems].group != ed_group || dock.panels[output].group != ed_group) {
-		if (dock.panels[problems].group != ed_group) dock.move(problems, ed_group, MIDDLE);
-		if (dock.panels[output].group != ed_group) dock.move(output, ed_group, MIDDLE);
-		dock.nodes[ed_group].shown = editor;
-		return;
-	}
-	dock.move(problems, ed_group, BOTTOM);
-	int bottom_group = dock.panels[problems].group;
-	int split = dock.nodes[bottom_group].parent;
-	if (split >= 0 && dock.nodes[split].split) dock.nodes[split].share = DEFAULT_EDITOR_SHARE;
-	dock.move(output, bottom_group, MIDDLE);
-	dock.nodes[bottom_group].shown = problems;
-}
-
-fn void dock_split_files_left(kit::Dock* dock, int files) @private {
-	dock.move(files, dock.root, LEFT);
-	int group = dock.panels[files].group;
-	int split = dock.nodes[group].parent;
-	if (split >= 0 && dock.nodes[split].split) dock.nodes[split].share = DEFAULT_FILES_SHARE;
+<* Toggle visibility of the panel with `panel_id` in `dock`. *>
+fn void dock_toggle_panel(kit::Dock* dock, String panel_id) {
+	int panel = dock.find(panel_id);
+	if (panel >= 0) dock.set_hidden(panel, dock.showing(panel));
 }

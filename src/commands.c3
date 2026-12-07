@@ -1,6 +1,6 @@
 // Workspace command registry and recursive workspace file collector for the command palette and quick file search.
 module qbed;
-import qbed::logging, std::collections::list, std::io::path, std::sort;
+import qbed::logging, qbui, std::collections::list, std::io::path, std::sort;
 
 <* Maximum number of workspace files collected by `collect_workspace_files`. *>
 const sz MAX_WORKSPACE_FILES = 10_000;
@@ -27,7 +27,8 @@ enum CommandId {
 	NEXT_DIAGNOSTIC,
 	COMMAND_PALETTE,
 	TOGGLE_SIDEBAR,
-	TOGGLE_BOTTOM_PANEL,
+	TOGGLE_PROBLEMS,
+	TOGGLE_OUTPUT,
 	RESET_LAYOUT,
 	TOGGLE_WRAP,
 	DARK_THEME,
@@ -85,13 +86,46 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 		false
 	},
 	{ TOGGLE_SIDEBAR, VIEW, "Sidebar", "View: Toggle Sidebar", "primary+b", false, false, true },
-	{ TOGGLE_BOTTOM_PANEL, VIEW, "Bottom Panel", "View: Toggle Bottom Panel", "primary+j", false, false, false },
+	{ TOGGLE_PROBLEMS, VIEW, "Problems", "View: Toggle Problems", "primary+j", false, false, false },
+	{ TOGGLE_OUTPUT, VIEW, "Output", "View: Toggle Output", "primary+shift+j", false, false, false },
 	{ RESET_LAYOUT, VIEW, "Reset Layout", "View: Reset Layout", "", false, false, false },
 	{ TOGGLE_WRAP, VIEW, "Wrap Lines", "View: Toggle Wrap Lines", "", false, false, true },
 	{ DARK_THEME, VIEW, "Dark Theme", "View: Dark Theme", "", false, false, true },
 	{ LIGHT_THEME, VIEW, "Light Theme", "View: Light Theme", "", false, false, false },
 	{ FOLLOW_SYSTEM_THEME, VIEW, "Follow System Theme", "View: Follow System Theme", "", false, false, false },
 };
+
+<* Return the icon shown for workspace command `id` in menus and the command palette, or the zero Icon when none. *>
+fn Icon command_icon(CommandId id) {
+	switch (id) {
+		case NEW_FILE: return qbui::icon(Lucide.FILE_PLUS);
+		case OPEN_FILE: return qbui::icon(Lucide.FOLDER_OPEN);
+		case OPEN_FOLDER: return qbui::icon(Lucide.FOLDER);
+		case QUICK_OPEN_FILE: return qbui::icon(Lucide.SEARCH);
+		case SAVE:
+		case SAVE_AS: return qbui::icon(Lucide.SAVE);
+		case CLOSE_TAB:
+		case CLOSE_WINDOW: return qbui::icon(Lucide.X);
+		case UNDO: return qbui::icon(Lucide.UNDO_2);
+		case REDO: return qbui::icon(Lucide.REDO_2);
+		case CUT: return qbui::icon(Lucide.SCISSORS);
+		case COPY: return qbui::icon(Lucide.COPY);
+		case PASTE: return qbui::icon(Lucide.CLIPBOARD);
+		case TRIGGER_COMPLETION: return qbui::icon(Lucide.LIST);
+		case GO_TO_DEFINITION: return qbui::icon(Lucide.EXTERNAL_LINK);
+		case SHOW_HOVER: return qbui::icon(Lucide.INFO);
+		case NEXT_DIAGNOSTIC: return qbui::icon(Lucide.TRIANGLE_ALERT);
+		case COMMAND_PALETTE: return qbui::icon(Lucide.COMMAND);
+		case TOGGLE_SIDEBAR: return qbui::icon(Lucide.PANEL_LEFT);
+		case TOGGLE_PROBLEMS: return qbui::icon(Lucide.TRIANGLE_ALERT);
+		case TOGGLE_OUTPUT: return qbui::icon(Lucide.TERMINAL);
+		case RESET_LAYOUT: return qbui::icon(Lucide.REFRESH_CW);
+		case DARK_THEME: return qbui::icon(Lucide.MOON);
+		case LIGHT_THEME: return qbui::icon(Lucide.SUN);
+		case FOLLOW_SYSTEM_THEME: return qbui::icon(Lucide.SETTINGS);
+		default: return { };
+	}
+}
 
 <* One file found under the workspace root directory; strings are heap-owned. *>
 struct WorkspaceFile {

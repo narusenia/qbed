@@ -400,7 +400,7 @@ fn void workspace_folder_opens_sidebar_folds_tree_and_moves_between_tabs() {
 		defer app.free();
 		WorkspaceHandle ws = @open_workspace(&app, root_dir: root);
 
-		test::@check(qbed::dock_panel_separate(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
+		test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 		test::eq(ws.get(&app)!!.tabs.len(), 0);
 		test::eq(app.window.title, "qbed_step2_workspace_dir — qbed");
 
@@ -420,6 +420,11 @@ fn void workspace_folder_opens_sidebar_folds_tree_and_moves_between_tabs() {
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "fn void b() {}\n");
 
 		// switch to a.c3 by clicking its tab and edit it
+		Element* a_tab = find_tab_text(app.root_tree(), "a.c3");
+		test::@check(
+			a_tab != null && a_tab.parent != null && a_tab.parent.first_child.icon != null,
+			"document tab should show a file icon"
+		);
 		click_tab(&app, "a.c3");
 		test::eq(ws.get(&app)!!.active, 1);
 		type_text(&app, "// edited\n");
@@ -534,13 +539,13 @@ fn void primary_b_toggles_sidebar_panel() {
 	App app;
 	defer app.free();
 	WorkspaceHandle ws = @open_workspace(&app, text: "hello");
-	test::@check(qbed::dock_panel_separate(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
+	test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 
 	press_primary(&app, 'b');
-	test::@check(!qbed::dock_panel_separate(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
+	test::@check(!qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 
 	press_primary(&app, 'b');
-	test::@check(qbed::dock_panel_separate(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
+	test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 }
 
 fn void workspace_opens_qbed_repo_and_moves_between_source_files() {
@@ -623,13 +628,13 @@ fn void workspace_title_bar_shows_folder_and_file_and_open_folder_loads_sidebar(
 		defer app.free();
 		WorkspaceHandle ws = @open_workspace(&app);
 		press_primary(&app, 'b');
-		test::@check(!qbed::dock_panel_separate(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
+		test::@check(!qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 
-		// opening a folder pops the Files panel back out and updates the custom title bar
+		// opening a folder reveals the Files panel and updates the custom title bar
 		Cx cx = { .app = &app, .entity = ws.index };
 		test::@check(ws.get(&app)!!.open_folder(&cx, root));
 		@step(&app);
-		test::@check(qbed::dock_panel_separate(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
+		test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 		test::eq(ws.get(&app)!!.root_dir, (String)root);
 		test::eq(app.window_area(500, 16), WindowArea.DRAG);
 
@@ -688,11 +693,11 @@ fn void workspace_commands_can_be_run_from_the_command_palette() {
 		WorkspaceHandle ws = @open_workspace(&app, path: file_path, text: "alpha");
 
 		// View: Toggle Sidebar
-		test::@check(qbed::dock_panel_separate(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
+		test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 		press_primary(&app, 'p', shift: true);
 		type_text(&app, "toggle sidebar");
 		press(&app, ENTER);
-		test::@check(!qbed::dock_panel_separate(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
+		test::@check(!qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 
 		// View: Toggle Wrap Lines
 		test::@check(ws.get(&app)!!.wrap);
@@ -808,6 +813,9 @@ fn void file_search_walks_workspace_skips_git_and_build_and_opens_fuzzy_match() 
 		test::eq(ws.get(&app)!!.palette_files[0].rel_path, "docs/roadmap.md");
 		test::eq(ws.get(&app)!!.palette_files[1].rel_path, "src/main.c3");
 		test::eq(ws.get(&app)!!.palette_files[2].rel_path, "src/workspace.c3");
+		kit::CommandPalette* file_pal = ws.get(&app)!!.palette.get(&app)!!;
+		test::eq(file_pal.items[0].icon.svg, qbui::icon(Lucide.FILE_TEXT).svg);
+		test::eq(file_pal.items[1].icon.svg, qbui::icon(Lucide.FILE_CODE).svg);
 
 		// Fuzzy match "ws" opens src/workspace.c3
 		type_text(&app, "ws");

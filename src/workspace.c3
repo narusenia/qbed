@@ -1,10 +1,10 @@
 // Multi-tab workspace view: custom title bar, dockable panels (files, editor, problems, output), tab strip,
 // code editors, menus, status bar, and unsaved-changes confirmation.
 module qbed;
-import kit_candidates::lsp, qbed::logging, qbed::syntax, qbui, qbui::kit, qbui::entity, rope, std::collections::list, std::io::file, std::io::path, std::os::env;
+import kit_candidates::lsp, qbed::logging, qbed::syntax, qbui, qbui::kit, qbui::kit::headless, qbui::entity, rope, std::collections::list, std::io::file, std::io::path, std::os::env;
 
-<* Height of the top tab strip and custom title bar, in logical pixels. *>
-const float TAB_BAR_HEIGHT = kit::TAB_STRIP_HEIGHT;
+<* Height of the top tab strip and dock panel tab strips, in logical pixels. *>
+const float TAB_BAR_HEIGHT = DOCK_TAB_HEIGHT;
 
 <* What was waiting on the user's answer to the unsaved-changes dialog. *>
 enum PendingAction {
@@ -355,7 +355,7 @@ fn bool Workspace.open_folder(&self, Cx* cx, String dir) {
 		replace_string(&self.root_dir, target);
 		lsp_restart_for_root(self, cx);
 		self.dock.@change(cx ; kit::Dock* d) {
-			dock_reveal_files(d);
+			dock_show_panel(d, PANEL_FILES);
 		};
 		self.set_status("");
 		logging::info("opened folder %s", target);
@@ -500,19 +500,27 @@ fn void Workspace.edit(&self, Cx* cx, kit::EditorAction action) {
 <* Whether the workspace's command palette or file search modal is currently open. *>
 fn bool Workspace.palette_open(&self, Cx* cx) => self.palette.get(cx)!!.open;
 
-<* Toggle the Files panel between its own left split and parked behind the Editor tab. *>
+<* Toggle the Files sidebar panel's visibility in the dock. *>
 fn void Workspace.toggle_sidebar(&self, Cx* cx) {
 	if (self.pending != NONE) return;
 	self.dock.@change(cx ; kit::Dock* d) {
-		dock_toggle_files(d);
+		dock_toggle_panel(d, PANEL_FILES);
 	};
 }
 
-<* Toggle the bottom Problems/Output panels between a split under Editor and parked behind the Editor tab. *>
-fn void Workspace.toggle_bottom_panel(&self, Cx* cx) {
+<* Toggle the Problems panel's visibility in the dock. *>
+fn void Workspace.toggle_problems(&self, Cx* cx) {
 	if (self.pending != NONE) return;
 	self.dock.@change(cx ; kit::Dock* d) {
-		dock_toggle_bottom(d);
+		dock_toggle_panel(d, PANEL_PROBLEMS);
+	};
+}
+
+<* Toggle the Output panel's visibility in the dock. *>
+fn void Workspace.toggle_output(&self, Cx* cx) {
+	if (self.pending != NONE) return;
+	self.dock.@change(cx ; kit::Dock* d) {
+		dock_toggle_panel(d, PANEL_OUTPUT);
 	};
 }
 
@@ -521,6 +529,7 @@ fn void Workspace.reset_layout(&self, Cx* cx) {
 	if (self.pending != NONE) return;
 	self.dock.@change(cx ; kit::Dock* d) {
 		d.load(DEFAULT_LAYOUT)!!;
+		d.pinned_width = { };
 	};
 }
 
@@ -576,11 +585,16 @@ fn void Workspace.open_command_palette(&self, Cx* cx) {
 				.label = spec.palette_label,
 				.shortcut = spec.keys,
 				.disabled = spec.needs_tab && !has_tab,
+				.icon = command_icon(spec.id),
 			};
 		}
 		self.palette_mode = COMMANDS;
 		self.palette.@change(cx ; kit::CommandPalette* pal) {
 			pal.open_items(cx, items, placeholder: "Run a command…", empty_message: "No matching commands");
+			// shortcut: qbui gap CommandPalette.open_items drops PaletteItem.icon, remove when qbui has it
+			foreach (i, item : items) {
+				if (i < pal.items.len()) pal.items[i].icon = item.icon;
+			}
 		};
 	};
 }
@@ -605,13 +619,17 @@ fn void Workspace.open_file_search(&self, Cx* cx) {
 	@pool() {
 		kit::PaletteItem[] items = mem::temp_array(kit::PaletteItem, self.palette_files.len());
 		foreach (i, &f : self.palette_files) {
-			items[i] = { .label = f.rel_path };
+			items[i] = { .label = f.rel_path, .icon = kit::file_icon(f.rel_path) };
 		}
 		self.palette_mode = FILES;
 		String empty = self.root_dir.len ? "No matching files"
 			: "No folder open — use Open Folder… to search files";
 		self.palette.@change(cx ; kit::CommandPalette* pal) {
 			pal.open_items(cx, items, placeholder: "Open file by name…", empty_message: empty);
+			// shortcut: qbui gap CommandPalette.open_items drops PaletteItem.icon, remove when qbui has it
+			foreach (i, item : items) {
+				if (i < pal.items.len()) pal.items[i].icon = item.icon;
+			}
 		};
 	};
 }
@@ -665,7 +683,8 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case NEXT_DIAGNOSTIC: self.next_diagnostic(cx);
 		case COMMAND_PALETTE: self.open_command_palette(cx);
 		case TOGGLE_SIDEBAR: self.toggle_sidebar(cx);
-		case TOGGLE_BOTTOM_PANEL: self.toggle_bottom_panel(cx);
+		case TOGGLE_PROBLEMS: self.toggle_problems(cx);
+		case TOGGLE_OUTPUT: self.toggle_output(cx);
 		case RESET_LAYOUT: self.reset_layout(cx);
 		case TOGGLE_WRAP: self.toggle_wrap(cx);
 		case DARK_THEME: self.use_dark_theme(cx);
@@ -724,13 +743,33 @@ fn void Workspace.context_menu(&self, Cx* cx) {
 	if (active && is_lsp_tab(active)) {
 		cx.show_menu(
 			{
-				{ .label = "Go to Definition", .on = cx.on_click(&Workspace.go_to_definition) },
-				{ .label = "Show Hover", .on = cx.on_click(&Workspace.show_hover) },
-				{ .label = "Trigger Completion", .on = cx.on_click(&Workspace.trigger_completion) },
+				{
+					.label = "Go to Definition",
+					.on = cx.on_click(&Workspace.go_to_definition),
+					.icon = qbui::icon(Lucide.EXTERNAL_LINK),
+				},
+				{ .label = "Show Hover", .on = cx.on_click(&Workspace.show_hover), .icon = qbui::icon(Lucide.INFO) },
+				{
+					.label = "Trigger Completion",
+					.on = cx.on_click(&Workspace.trigger_completion),
+					.icon = qbui::icon(Lucide.LIST),
+				},
 				{ },
-				{ .label = "Cut", .on = cx.on_click(&Workspace.edit, kit::EditorAction.CUT) },
-				{ .label = "Copy", .on = cx.on_click(&Workspace.edit, kit::EditorAction.COPY) },
-				{ .label = "Paste", .on = cx.on_click(&Workspace.edit, kit::EditorAction.PASTE) },
+				{
+					.label = "Cut",
+					.on = cx.on_click(&Workspace.edit, kit::EditorAction.CUT),
+					.icon = qbui::icon(Lucide.SCISSORS),
+				},
+				{
+					.label = "Copy",
+					.on = cx.on_click(&Workspace.edit, kit::EditorAction.COPY),
+					.icon = qbui::icon(Lucide.COPY),
+				},
+				{
+					.label = "Paste",
+					.on = cx.on_click(&Workspace.edit, kit::EditorAction.PASTE),
+					.icon = qbui::icon(Lucide.CLIPBOARD),
+				},
 				{ },
 				{ .label = "Select All", .on = cx.on_click(&Workspace.edit, kit::EditorAction.SELECT_ALL) },
 			}
@@ -739,9 +778,21 @@ fn void Workspace.context_menu(&self, Cx* cx) {
 	}
 	cx.show_menu(
 		{
-			{ .label = "Cut", .on = cx.on_click(&Workspace.edit, kit::EditorAction.CUT) },
-			{ .label = "Copy", .on = cx.on_click(&Workspace.edit, kit::EditorAction.COPY) },
-			{ .label = "Paste", .on = cx.on_click(&Workspace.edit, kit::EditorAction.PASTE) },
+			{
+				.label = "Cut",
+				.on = cx.on_click(&Workspace.edit, kit::EditorAction.CUT),
+				.icon = qbui::icon(Lucide.SCISSORS),
+			},
+			{
+				.label = "Copy",
+				.on = cx.on_click(&Workspace.edit, kit::EditorAction.COPY),
+				.icon = qbui::icon(Lucide.COPY),
+			},
+			{
+				.label = "Paste",
+				.on = cx.on_click(&Workspace.edit, kit::EditorAction.PASTE),
+				.icon = qbui::icon(Lucide.CLIPBOARD),
+			},
 			{ },
 			{ .label = "Select All", .on = cx.on_click(&Workspace.edit, kit::EditorAction.SELECT_ALL) },
 		}
@@ -783,10 +834,8 @@ fn void Workspace.render(&self, Cx* cx) {
 	cx.guard_close(any_modified ? cx.on_click(&Workspace.ask_close) : (On) { });
 
 	kit::Dock* dock = self.dock.get(cx)!!;
-	bool sidebar_open = dock_panel_separate(dock, PANEL_FILES);
-	bool bottom_open = dock_bottom_open(dock);
 	bool pal_open = self.palette_open(cx);
-	set_menus(self, cx, t, sidebar_open, bottom_open, active != null, pal_open);
+	set_menus(self, cx, t, dock, active != null, pal_open);
 	kit::on_change(cx, self.tree, cx.on_click(&Workspace.open_tree_selection));
 	kit::on_change(cx, self.palette, cx.on_click(&Workspace.palette_confirmed));
 	kit::on_palette_dismiss(cx, self.palette, cx.on_click(&Workspace.palette_dismissed));
@@ -806,8 +855,7 @@ fn void Workspace.render(&self, Cx* cx) {
 	cx.@div(root_style) {
 		render_title_bar(self, cx, active, active_modified);
 		cx.view(self.bar);
-		// shortcut: qbui gap kit::Dock tab styling lacks active/inactive title styles and tab chrome, remove when qbui has it
-		kit::@dock(cx, self.dock ; String id) {
+		headless::@dock(cx, self.dock, workspace_dock_look(t) ; String id) {
 			switch (id) {
 				case PANEL_FILES: render_files_panel(self, cx, t);
 				case PANEL_EDITOR: render_editor_pane(self, cx, t, active);
@@ -815,7 +863,7 @@ fn void Workspace.render(&self, Cx* cx) {
 				default: render_output_panel(self, cx, t);
 			}
 		};
-		render_status_bar(self, cx, active, active_ed, t, active_modified);
+		render_status_bar(self, cx, dock, active, active_ed, t, active_modified);
 		cx.view(self.palette);
 		if (self.pending != NONE) render_unsaved_dialog(self, cx, t, modified_count);
 	};
@@ -919,9 +967,9 @@ fn void sync_tree_active(Workspace* self, Cx* cx) @private {
 fn void ensure_panel_shown(Workspace* self, Cx* cx, String panel_id) @private {
 	kit::Dock* d = self.dock.get(cx)!!;
 	int p = d.find(panel_id);
-	if (p < 0 || d.nodes[d.panels[p].group].shown == p) return;
+	if (p < 0 || d.showing(p)) return;
 	self.dock.@change(cx ; kit::Dock* dock) {
-		dock_show_panel(dock, panel_id);
+		dock.set_hidden(p, false);
 	};
 }
 
@@ -1067,18 +1115,10 @@ fn void forward_edit_to_palette_input(Workspace* self, Cx* cx, kit::EditorAction
 	};
 }
 
-fn void set_menus(
-	Workspace* self,
-	Cx* cx,
-	Theme* t,
-	bool sidebar_open,
-	bool bottom_open,
-	bool has_tab,
-	bool pal_open
-) @private {
-	MenuItem[] file = build_menu_group(self, cx, t, FILE, sidebar_open, bottom_open, has_tab, pal_open);
-	MenuItem[] edit = build_menu_group(self, cx, t, EDIT, sidebar_open, bottom_open, has_tab, pal_open);
-	MenuItem[] view = build_menu_group(self, cx, t, VIEW, sidebar_open, bottom_open, has_tab, pal_open);
+fn void set_menus(Workspace* self, Cx* cx, Theme* t, kit::Dock* dock, bool has_tab, bool pal_open) @private {
+	MenuItem[] file = build_menu_group(self, cx, t, FILE, dock, has_tab, pal_open);
+	MenuItem[] edit = build_menu_group(self, cx, t, EDIT, dock, has_tab, pal_open);
+	MenuItem[] view = build_menu_group(self, cx, t, VIEW, dock, has_tab, pal_open);
 	cx.set_menu_bar(
 		{
 			{ .label = "File", .items = file },
@@ -1093,12 +1133,14 @@ fn MenuItem[] build_menu_group(
 	Cx* cx,
 	Theme* t,
 	CommandGroup group,
-	bool sidebar_open,
-	bool bottom_open,
+	kit::Dock* dock,
 	bool has_tab,
 	bool pal_open
 ) @private {
 	bool confirm_modal = self.pending != NONE;
+	int files_panel = dock.find(PANEL_FILES);
+	int problems_panel = dock.find(PANEL_PROBLEMS);
+	int output_panel = dock.find(PANEL_OUTPUT);
 	List{MenuItem} out;
 	out.tinit();
 	foreach (spec : WORKSPACE_COMMANDS) {
@@ -1112,9 +1154,17 @@ fn MenuItem[] build_menu_group(
 			disabled = true;
 		}
 		bool checked = false;
+		On on = cx.on_click(&Workspace.run_command, spec.id);
 		switch (spec.id) {
-			case TOGGLE_SIDEBAR: checked = sidebar_open;
-			case TOGGLE_BOTTOM_PANEL: checked = bottom_open;
+			case TOGGLE_SIDEBAR:
+				checked = files_panel >= 0 && dock.showing(files_panel);
+				if (files_panel >= 0) on = cx.on_click(self.dock, &kit::Dock.toggle, files_panel);
+			case TOGGLE_PROBLEMS:
+				checked = problems_panel >= 0 && dock.showing(problems_panel);
+				if (problems_panel >= 0) on = cx.on_click(self.dock, &kit::Dock.toggle, problems_panel);
+			case TOGGLE_OUTPUT:
+				checked = output_panel >= 0 && dock.showing(output_panel);
+				if (output_panel >= 0) on = cx.on_click(self.dock, &kit::Dock.toggle, output_panel);
 			case TOGGLE_WRAP: checked = self.wrap;
 			case DARK_THEME: checked = !self.follows_system_theme && t.dark;
 			case LIGHT_THEME: checked = !self.follows_system_theme && !t.dark;
@@ -1125,9 +1175,10 @@ fn MenuItem[] build_menu_group(
 			{
 				.label = spec.menu_label,
 				.keys = spec.keys,
-				.on = cx.on_click(&Workspace.run_command, spec.id),
+				.on = on,
 				.disabled = disabled,
 				.checked = checked,
+				.icon = command_icon(spec.id),
 			}
 		);
 	}
@@ -1163,11 +1214,13 @@ fn void render_editor_pane(Workspace* self, Cx* cx, Theme* t, Tab* active) @priv
 fn void render_tab_bar(Workspace* self, Cx* cx, Theme* t) @private {
 	kit::TabItem[] items = mem::temp_array(kit::TabItem, self.tabs.len());
 	foreach (i, &tab : self.tabs) {
+		String label = file_name(tab.path);
 		items[i] = {
 			.id = tab.id,
-			.label = file_name(tab.path),
+			.label = label,
 			.detail = tab_parent_hint(self, i),
 			.modified = tab.editor.get(cx)!!.modified(),
+			.icon = kit::file_icon(label),
 		};
 	}
 
@@ -1179,7 +1232,8 @@ fn void render_tab_bar(Workspace* self, Cx* cx, Theme* t) @private {
 			&self.tab_scroll,
 			&Workspace.select_tab,
 			&Workspace.request_close_tab,
-			on_add: cx.on_click(&Workspace.new_file)
+			on_add: cx.on_click(&Workspace.new_file),
+			height: TAB_BAR_HEIGHT
 		);
 	};
 }
@@ -1294,13 +1348,52 @@ fn void render_empty_editor(Workspace* self, Cx* cx, Theme* t) @private {
 			{ .color = t.muted, .font_size = t.font_size.sm }
 		);
 		cx.@div({ .flex = ROW, .gap = t.space * 2, .pt = t.space }) {
-			kit::button(cx, "New File", cx.on_click(&Workspace.new_file), GHOST);
-			kit::button(cx, "Open…", cx.on_click(&Workspace.open), GHOST);
+			kit::button(cx, "New File", cx.on_click(&Workspace.new_file), GHOST, icon: qbui::icon(Lucide.FILE_PLUS));
+			kit::button(cx, "Open…", cx.on_click(&Workspace.open), GHOST, icon: qbui::icon(Lucide.FOLDER_OPEN));
 		};
 	};
 }
 
-fn void render_status_bar(Workspace* self, Cx* cx, Tab* active, kit::Editor* e, Theme* t, bool modified) @private {
+fn void render_status_panel_toggle(
+	Cx* cx,
+	Theme* t,
+	entity::Handle{kit::Dock} dock,
+	int panel,
+	bool active,
+	Icon icon,
+	String tip
+) @private {
+	if (panel < 0) return;
+	Style style = {
+		.w = 24,
+		.h = 22,
+		.align = CENTER,
+		.justify = CENTER,
+		.rounded = t.radius.sm,
+		.bg = active ? t.selection : { },
+		.color = active ? t.text : t.muted,
+		.border = 1,
+		.border_color = { },
+		.hover = { .bg = active ? t.selection : t.hover },
+		.focused = { .border_color = t.focus },
+		.cursor = POINTER,
+	};
+	kit::@tooltip(cx, tip) {
+		headless::@button(cx, style, cx.on_click(dock, &kit::Dock.toggle, panel)) {
+			cx.icon(icon, { .w = 14 });
+		};
+	};
+}
+
+fn void render_status_bar(
+	Workspace* self,
+	Cx* cx,
+	kit::Dock* dock,
+	Tab* active,
+	kit::Editor* e,
+	Theme* t,
+	bool modified
+) @private {
 	Style pill = {
 		.px = t.space * 1.5f,
 		.py = t.space / 2,
@@ -1308,9 +1401,22 @@ fn void render_status_bar(Workspace* self, Cx* cx, Tab* active, kit::Editor* e, 
 		.hover = { .bg = t.hover },
 		.cursor = POINTER,
 	};
+	int files_panel = dock.find(PANEL_FILES);
+	int problems_panel = dock.find(PANEL_PROBLEMS);
+	int output_panel = dock.find(PANEL_OUTPUT);
 
 	cx.box({ .h = 1, .bg = t.border });
-	cx.@div({ .flex = ROW, .align = CENTER, .h = 26, .px = t.space * 3, .gap = t.space * 3, .bg = t.surface }) {
+	cx.@div({ .flex = ROW, .align = CENTER, .h = 28, .px = t.space * 2, .gap = t.space * 2, .bg = t.surface }) {
+		render_status_panel_toggle(
+			cx,
+			t,
+			self.dock,
+			files_panel,
+			files_panel >= 0 && dock.showing(files_panel),
+			qbui::icon(Lucide.PANEL_LEFT),
+			"Toggle Sidebar"
+		);
+		cx.box({ .w = 1, .h = 14, .bg = t.border });
 		cx.@div({ .flex = ROW, .align = CENTER, .gap = t.space * 2, .grow = 1 }) {
 			if (modified) cx.box({ .w = 6, .h = 6, .rounded = 3, .bg = t.primary });
 			String label = active ? display_path(active.path, self.root_dir)
@@ -1409,6 +1515,27 @@ fn void render_status_bar(Workspace* self, Cx* cx, Tab* active, kit::Editor* e, 
 			};
 			cx.@div(pill, cx.on_click(&Workspace.toggle_theme)) {
 				cx.text(t.dark ? "Dark" : "Light", { .color = t.muted, .font_size = t.font_size.sm, .nowrap = true });
+			};
+			cx.box({ .w = 1, .h = 14, .bg = t.border });
+			cx.@div({ .flex = ROW, .align = CENTER, .gap = t.space / 2 }) {
+				render_status_panel_toggle(
+					cx,
+					t,
+					self.dock,
+					problems_panel,
+					problems_panel >= 0 && dock.showing(problems_panel),
+					qbui::icon(Lucide.TRIANGLE_ALERT),
+					"Toggle Problems"
+				);
+				render_status_panel_toggle(
+					cx,
+					t,
+					self.dock,
+					output_panel,
+					output_panel >= 0 && dock.showing(output_panel),
+					qbui::icon(Lucide.TERMINAL),
+					"Toggle Output"
+				);
 			};
 		};
 	};

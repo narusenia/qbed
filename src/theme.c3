@@ -1,6 +1,9 @@
 // qbed's quiet Zed-like light and dark themes, syntax palettes, and the look of its code editor.
 module qbed;
-import qbed::syntax, qbui, qbui::kit;
+import qbed::syntax, qbui, qbui::kit, qbui::kit::headless;
+
+<* Compact height of dock tab strips and the document tab bar, in logical pixels. *>
+const float DOCK_TAB_HEIGHT = 26;
 
 <* Code font size in logical pixels. *>
 const float EDITOR_FONT_SIZE = 13;
@@ -119,6 +122,19 @@ fn kit::TextLook editor_look(Theme* t) {
 		.selection = t.selection,
 		.caret = t.primary,
 	};
+}
+
+<* Compact Zed-like dock look for theme `t`: tighter tab height, padding and smaller panel titles. *>
+fn headless::DockLook workspace_dock_look(Theme* t) {
+	headless::DockLook look = kit::dock_look(t);
+	look.strip.h = DOCK_TAB_HEIGHT;
+	look.sheet_header.h = DOCK_TAB_HEIGHT;
+	look.label.px = t.space * 1.75f;
+	look.label.gap = t.space;
+	look.icon.w = t.font_size.sm;
+	look.title.font_size = t.font_size.sm;
+	look.shown_title.font_size = t.font_size.sm;
+	return look;
 }
 
 <* The look of the editor's completion popup for theme `t`. *>
