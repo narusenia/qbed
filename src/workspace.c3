@@ -408,6 +408,7 @@ fn void Workspace.request_close(&self, Cx* cx) {
 		self.pending_tab = self.tabs[dirty].id;
 		return;
 	}
+	self.stop_lsp();
 	cx.close_window();
 }
 
@@ -902,6 +903,7 @@ fn void advance_window_close(Workspace* self, Cx* cx) @private {
 	}
 	self.pending = NONE;
 	self.pending_tab = 0;
+	self.stop_lsp();
 	cx.close_window();
 }
 

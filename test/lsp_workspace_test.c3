@@ -27,17 +27,14 @@ macro WorkspaceHandle @open_lsp_ws(App* app, String path = "", String text = "",
 	return ws;
 }
 
-fn sz poll_once(App* app, WorkspaceHandle ws) {
-	Cx cx = { .app = app, .entity = ws.index };
-	sz n = ws.get(app)!!.poll_lsp(&cx);
-	if (n > 0) (void)ws.notify(app);
+fn void pump_tasks(App* app) {
 	@step_lsp(app);
-	return n;
+	if (app.needs_frame()) @step_lsp(app);
 }
 
 fn bool wait_for_lsp_ready(App* app, WorkspaceHandle ws) {
 	for (int i = 0; i < 150; i++) {
-		poll_once(app, ws);
+		pump_tasks(app);
 		qbed::Workspace* w = ws.get(app)!!;
 		if (w.lsp.client && w.lsp.client.is_ready()) return true;
 		if (w.lsp.start_failed) return false;
@@ -132,6 +129,8 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 		App app;
 		defer app.free();
 		WorkspaceHandle ws = qbed_lsp_test::@open_lsp_ws(&app, path: main_path, text: main_code, root_dir: root);
+		// shortcut: qbui gap App.free joins background tasks before freeing entities, remove when qbui has it
+		defer ws.get(&app)!!.stop_lsp();
 
 		if (!qbed_lsp_test::wait_for_lsp_ready(&app, ws)) return; // skip cleanly if ccu-lsp is not on PATH
 
@@ -146,7 +145,7 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			qbed_lsp_test::press_key(&app, (Key)'k', { .cmd = env::DARWIN, .ctrl = !env::DARWIN });
 			bool got_hover = false;
 			for (int i = 0; i < 120 && !got_hover; i++) {
-				qbed_lsp_test::poll_once(&app, ws);
+				qbed_lsp_test::pump_tasks(&app);
 				if (ws.get(&app)!!.lsp.hover.open) got_hover = true;
 				if (!got_hover) thread::sleep_ms(20);
 			}
@@ -164,7 +163,7 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			qbed_lsp_test::press_key(&app, F12);
 			bool jumped = false;
 			for (int i = 0; i < 120 && !jumped; i++) {
-				qbed_lsp_test::poll_once(&app, ws);
+				qbed_lsp_test::pump_tasks(&app);
 				if (ws.get(&app)!!.active_path().ends_with("helper.c3")) jumped = true;
 				if (!jumped) thread::sleep_ms(20);
 			}
@@ -193,7 +192,7 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			qbed_lsp_test::press_key(&app, SPACE, { .ctrl = true });
 			bool got_comp = false;
 			for (int i = 0; i < 120 && !got_comp; i++) {
-				qbed_lsp_test::poll_once(&app, ws);
+				qbed_lsp_test::pump_tasks(&app);
 				if (ws.get(&app)!!.lsp.completion.open) got_comp = true;
 				if (!got_comp) thread::sleep_ms(20);
 			}
@@ -225,7 +224,7 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			qbed_lsp_test::press_key(&app, (Key)'s', { .cmd = env::DARWIN, .ctrl = !env::DARWIN });
 			bool got_diag = false;
 			for (int i = 0; i < 200 && !got_diag; i++) {
-				qbed_lsp_test::poll_once(&app, ws);
+				qbed_lsp_test::pump_tasks(&app);
 				qbed::Tab* tab = ws.get(&app)!!.active_tab();
 				if (tab && tab.syntax && tab.syntax.diagnostics.len() > 0) got_diag = true;
 				if (!got_diag) thread::sleep_ms(25);
@@ -255,7 +254,7 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			qbed_lsp_test::press_key(&app, (Key)'s', { .cmd = env::DARWIN, .ctrl = !env::DARWIN });
 			bool cleared = false;
 			for (int i = 0; i < 200 && !cleared; i++) {
-				qbed_lsp_test::poll_once(&app, ws);
+				qbed_lsp_test::pump_tasks(&app);
 				if (ws.get(&app)!!.active_tab().syntax.diagnostics.len() == 0) cleared = true;
 				if (!cleared) thread::sleep_ms(25);
 			}

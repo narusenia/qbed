@@ -1,5 +1,5 @@
 module lsp_client_test @test;
-import kit_candidates::lsp, std::collections::list, std::io::file, std::io::path, std::thread;
+import kit_candidates::lsp, std::collections::list, std::io::file, std::io::path;
 
 fn void uri_conversions_round_trip_posix_windows_and_spaces() {
 	String u1 = lsp::path_to_uri(mem, "/Users/test/my project/main.c3");
@@ -99,12 +99,13 @@ fn void live_ccu_lsp_reports_diagnostics_completion_hover_and_cross_file_definit
 		events.init(mem);
 		defer events.free();
 
-		// Wait for initialize response.
-		for (int i = 0; i < 100 && !client.is_ready(); i++) {
-			client.poll(&events);
+		// Wait for initialize response by reading framed messages from stdout.
+		for (int i = 0; i < 20 && !client.is_ready(); i++) {
+			String raw = client.read_next_frame();
+			test::@check(raw.len > 0, "unexpected EOF waiting for initialize");
+			(void)client.process_frame(raw, &events);
 			foreach (&ev : events) ev.free(mem);
 			events.clear();
-			if (!client.is_ready()) thread::sleep_ms(20);
 		}
 		test::@check(client.is_ready(), "ccu-lsp failed to initialize");
 
@@ -120,8 +121,10 @@ fn void live_ccu_lsp_reports_diagnostics_completion_hover_and_cross_file_definit
 		bool got_def = false;
 		bool got_hover = false;
 		bool got_comp = false;
-		for (int i = 0; i < 150 && (!got_def || !got_hover || !got_comp); i++) {
-			client.poll(&events);
+		for (int i = 0; i < 30 && (!got_def || !got_hover || !got_comp); i++) {
+			String raw = client.read_next_frame();
+			test::@check(raw.len > 0, "unexpected EOF waiting for responses");
+			(void)client.process_frame(raw, &events);
 			foreach (&ev : events) {
 				if (ev.kind == DEFINITION && ev.request_id == def_id) {
 					test::@check(ev.locations.len() >= 1, "expected definition location");
@@ -142,9 +145,8 @@ fn void live_ccu_lsp_reports_diagnostics_completion_hover_and_cross_file_definit
 				ev.free(mem);
 			}
 			events.clear();
-			if (!got_def || !got_hover || !got_comp) thread::sleep_ms(20);
 		}
-		test::@check(got_def && got_hover && got_comp, "timed out waiting for definition/hover/completion");
+		test::@check(got_def && got_hover && got_comp, "did not receive definition/hover/completion");
 
 		// Introduce a type error, save to disk, notify didChange + didSave, and expect diagnostics.
 		String bad_code = "module demo;\n\nfn int main() {\n\tint x = \"oops\";\n\treturn x;\n}\n";
@@ -153,8 +155,10 @@ fn void live_ccu_lsp_reports_diagnostics_completion_hover_and_cross_file_definit
 		client.did_save(main_uri)!!;
 
 		bool got_diag = false;
-		for (int i = 0; i < 200 && !got_diag; i++) {
-			client.poll(&events);
+		for (int i = 0; i < 20 && !got_diag; i++) {
+			String raw = client.read_next_frame();
+			test::@check(raw.len > 0, "unexpected EOF waiting for diagnostics");
+			(void)client.process_frame(raw, &events);
 			foreach (&ev : events) {
 				if (ev.kind == DIAGNOSTICS && ev.diagnostics.len() > 0) {
 					test::eq(ev.diagnostics[0].severity, lsp::DiagnosticSeverity.ERROR);
@@ -164,7 +168,6 @@ fn void live_ccu_lsp_reports_diagnostics_completion_hover_and_cross_file_definit
 				ev.free(mem);
 			}
 			events.clear();
-			if (!got_diag) thread::sleep_ms(25);
 		}
 		test::@check(got_diag, "expected c3c error diagnostic from ccu-lsp after save");
 	};

@@ -3,9 +3,6 @@
 module qbed;
 import kit_candidates::lsp, qbed::logging, qbed::syntax, qbui, qbui::entity, qbui::kit, rope, std::collections::list, std::collections::map, std::io::file, std::io::path, std::math, std::os::env, std::time;
 
-<* Interval between polling the stdio LSP reader inbox while the server is running. *>
-const Duration LSP_POLL_INTERVAL = qbui::ms(40);
-
 <* Debounce delay before sending `textDocument/didChange` after typing. *>
 const Duration LSP_SYNC_DEBOUNCE = qbui::ms(150);
 
@@ -18,10 +15,23 @@ const float COMPLETION_MAX_HEIGHT = 240;
 <* Row height of each item in the LSP completion popup, in logical pixels. *>
 const float COMPLETION_ROW_HEIGHT = 24;
 
-<* Messages sent to Workspace by its internal LSP polling and debounce timers. *>
-enum WorkspaceMsg {
-	POLL_LSP, // drain decoded events from the ccu-lsp client
-	SYNC_LSP_DOCS, // flush debounced didChange notifications for dirty C3 tabs
+<* Kind of asynchronous message delivered to `Workspace.update`. *>
+enum WorkspaceMsgKind {
+	LSP_FRAME, // one Content-Length framed payload (or empty on EOF) read by Handle.spawn
+	SYNC_LSP_DOCS, // debounced didChange flush for dirty C3 tabs
+}
+
+<* Message delivered to `Workspace.update` by LSP read tasks and debounce timers. *>
+struct WorkspaceMsg {
+	WorkspaceMsgKind kind;
+	ulong session; // matches `LspState.session` for LSP_FRAME
+	String raw_frame; // LibcAllocator-owned raw JSON payload (empty on EOF)
+}
+
+<* Input passed to the `Handle.spawn` worker that reads one framed LSP message from stdout. *>
+struct LspReadJob {
+	lsp::LspClient* client;
+	ulong session;
 }
 
 <* Active LSP completion popup state owned by Workspace. *>
@@ -49,9 +59,9 @@ struct LspHover {
 struct LspState {
 	bool enabled; // false when tests opt out of spawning ccu-lsp
 	lsp::LspClient* client; // null until started or after stop
+	ulong session; // incremented each start/stop to ignore stale task replies
 	String root_dir; // heap path the running client was initialized with
 	bool start_failed; // avoids repeated spawn attempts when ccu-lsp is absent
-	TimerId poll_timer;
 	TimerId sync_timer;
 	HashMap{String, List{lsp::Diagnostic}} diagnostics; // keyed by exact LSP URI
 	long completion_req_id;
@@ -164,31 +174,44 @@ fn lsp::Position offset_to_lsp_position(rope::Rope* r, sz offset) {
 	};
 }
 
-<* Handle timer messages for LSP inbox polling and debounced document sync. *>
+<*
+ Shut down the running C3 language server so any in-flight `Handle.spawn` stdout reader unblocks and finishes.
+ Call before `App.free()` (which joins running tasks before freeing entities).
+*>
+fn void Workspace.stop_lsp(&self) {
+	self.lsp.session++;
+	if (self.lsp.client) {
+		self.lsp.client.stop();
+		self.lsp.client = null;
+	}
+}
+
+<* Handle messages delivered by `Handle.spawn` LSP reader tasks and debounce timers. *>
 fn void Workspace.update(&self, Cx* cx, WorkspaceMsg msg) {
-	switch (msg) {
-		case POLL_LSP:
-			if (self.poll_lsp(cx) == 0) cx.skip_render();
+	switch (msg.kind) {
+		case LSP_FRAME:
+			if (msg.session != self.lsp.session || !self.lsp.client) {
+				lsp::free_raw_frame(msg.raw_frame);
+				cx.skip_render();
+				return;
+			}
+			bool eof = !msg.raw_frame.len;
+			List{lsp::LspEvent} events;
+			events.init(mem);
+			defer events.free();
+
+			bool produced = self.lsp.client.process_frame(msg.raw_frame, &events);
+			foreach (&ev : events) {
+				apply_lsp_event(self, cx, ev);
+				ev.free(mem);
+			}
+			if (!eof && self.lsp.client) spawn_next_lsp_read(self, cx);
+			if (!produced) cx.skip_render();
 		case SYNC_LSP_DOCS:
 			self.lsp.sync_timer = (TimerId)0;
 			lsp_flush_dirty_tabs(self, cx);
 			cx.skip_render();
 	}
-}
-
-<* Drain all pending events from `ccu-lsp`, apply them to open tabs and popups, and return the event count. *>
-fn sz Workspace.poll_lsp(&self, Cx* cx) {
-	if (!self.lsp.client) return 0;
-	List{lsp::LspEvent} events;
-	events.init(mem);
-	defer events.free();
-
-	sz count = self.lsp.client.poll(&events);
-	foreach (&ev : events) {
-		apply_lsp_event(self, cx, ev);
-		ev.free(mem);
-	}
-	return count;
 }
 
 <* Request LSP completion at the active editor's caret, or fall back to built-in word completion when offline. *>
@@ -410,27 +433,29 @@ fn void lsp_ensure_started(Workspace* self, Cx* cx, String hint_path = "") @priv
 			return;
 		}
 		self.lsp.client = client;
+		self.lsp.session++;
 		replace_string(&self.lsp.root_dir, root);
 		logging::info("started ccu-lsp for %s", root.len ? root : "(no root)");
-		// shortcut: qbui gap No child process or pipe watcher in App (REQ-APP-003), remove when qbui has it
-		if (!(ulong)self.lsp.poll_timer) {
-			entity::Handle{Workspace} me = entity::current(cx);
-			self.lsp.poll_timer = me.send_every(cx, LSP_POLL_INTERVAL, WorkspaceMsg.POLL_LSP);
-		}
+		spawn_next_lsp_read(self, cx);
 	};
+}
+
+fn WorkspaceMsg read_lsp_frame_task(LspReadJob job) @private {
+	return { .kind = LSP_FRAME, .session = job.session, .raw_frame = job.client.read_next_frame() };
+}
+
+fn void spawn_next_lsp_read(Workspace* self, Cx* cx) @private {
+	if (!self.lsp.client) return;
+	entity::Handle{Workspace} me = entity::current(cx);
+	if (catch err = me.spawn(cx, &read_lsp_frame_task, (LspReadJob) { self.lsp.client, self.lsp.session })) {
+		logging::error("cannot spawn LSP reader task: %s", err);
+	}
 }
 
 fn void lsp_restart_for_root(Workspace* self, Cx* cx) @private {
 	close_lsp_completion(self, cx);
 	close_lsp_hover(self);
-	if (self.lsp.client) {
-		self.lsp.client.stop();
-		self.lsp.client = null;
-	}
-	if ((ulong)self.lsp.poll_timer) {
-		cx.cancel_timer(self.lsp.poll_timer);
-		self.lsp.poll_timer = (TimerId)0;
-	}
+	self.stop_lsp();
 	if ((ulong)self.lsp.sync_timer) {
 		cx.cancel_timer(self.lsp.sync_timer);
 		self.lsp.sync_timer = (TimerId)0;
@@ -516,7 +541,7 @@ fn void lsp_schedule_sync(Workspace* self, Cx* cx) @private {
 	if (!self.lsp.client || !self.lsp.client.is_ready()) return;
 	if ((ulong)self.lsp.sync_timer) cx.cancel_timer(self.lsp.sync_timer);
 	entity::Handle{Workspace} me = entity::current(cx);
-	self.lsp.sync_timer = me.send_after(cx, LSP_SYNC_DEBOUNCE, WorkspaceMsg.SYNC_LSP_DOCS);
+	self.lsp.sync_timer = me.send_after(cx, LSP_SYNC_DEBOUNCE, (WorkspaceMsg) { .kind = SYNC_LSP_DOCS });
 }
 
 fn void lsp_flush_dirty_tabs(Workspace* self, Cx* cx) @private {
@@ -589,10 +614,6 @@ fn void apply_lsp_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 			logging::warn("ccu-lsp process exited");
 			close_lsp_completion(self, cx);
 			close_lsp_hover(self);
-			if ((ulong)self.lsp.poll_timer) {
-				cx.cancel_timer(self.lsp.poll_timer);
-				self.lsp.poll_timer = (TimerId)0;
-			}
 		case ERROR:
 			logging::warn("ccu-lsp request %d error: %s", ev.request_id, ev.error_message);
 	}

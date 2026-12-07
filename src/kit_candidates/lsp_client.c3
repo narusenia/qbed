@@ -69,7 +69,7 @@ enum RequestKind {
 	SHUTDOWN,
 }
 
-<* Kind of event delivered by `LspClient.poll`. *>
+<* Kind of event delivered by `LspClient.process_frame`. *>
 enum LspEventKind {
 	INITIALIZED,
 	DIAGNOSTICS,
@@ -81,8 +81,8 @@ enum LspEventKind {
 }
 
 <*
- One decoded response or notification polled from an `LspClient`.
- Caller owns all memory in `allocator` and must call `free(allocator)` on every polled event.
+ One decoded response or notification from an `LspClient`.
+ Caller owns all memory in `allocator` and must call `free(allocator)` on every event.
 *>
 struct LspEvent {
 	LspEventKind kind;
@@ -164,27 +164,34 @@ fn void LspEvent.free(&self, Allocator allocator) {
 
 <*
  Heap-allocated LSP client connected to a child language server process over stdio pipes.
- Start with `start`, send document notifications/requests, drain responses with `poll`, and shut down with `stop`.
+ Start with `start`, write requests on the owner thread (`did_open`, `request_completion`, ...), read one framed
+ message at a time on a worker thread via `read_next_frame` (e.g. with qbui's `Handle.spawn`), decode each returned
+ frame on the owner thread via `process_frame`, and shut down with `stop`.
 *>
 struct LspClient {
-	Allocator allocator; // UI/owner thread allocator for decoded events and metadata
-	LibcAllocator wire_alloc; // thread-safe libc allocator for raw frames handed across threads
+	Allocator allocator; // owner thread allocator for decoded events and metadata
+	LibcAllocator wire_alloc; // thread-safe libc allocator for raw frames handed from worker to owner
 	Process process;
-	Thread reader_thread;
-	Thread stderr_thread;
-	bool reader_started;
+	jsonrpc::FrameReader reader; // owned by the single in-flight `read_next_frame` worker
+	Thread stderr_thread; // drains stderr so the child cannot block on a full pipe buffer
 	bool stderr_started;
-	Mutex write_lock;
-	Mutex inbox_lock;
-	List{String} inbox; // raw JSON payloads allocated in `wire_alloc`
-	bool reader_eof;
-	bool exit_reported;
+	Mutex read_lock; // guards `reading` and `stopping` between `read_next_frame` and `stop`
+	ConditionVariable read_done; // signaled when an in-flight `read_next_frame` exits
+	bool reading;
 	bool stopping;
+	bool exit_reported;
 	bool initialized;
 	long next_id;
 	HashMap{long, RequestKind} pending;
 	String root_uri;
 	List{String} trigger_chars;
+}
+
+<* Free a raw frame string returned by `LspClient.read_next_frame` without passing it to `process_frame`. *>
+fn void free_raw_frame(String raw_frame) {
+	if (!raw_frame.ptr) return;
+	LibcAllocator wire;
+	raw_frame.free(&wire);
 }
 
 <*
@@ -444,48 +451,48 @@ fn LspEvent? decode_lsp_message(Allocator allocator, String payload, RequestKind
 }
 
 <*
- Spawn `command` as a stdio language server rooted at `root_dir`, start its background reader threads,
- and send the initial LSP `initialize` request. Release with `stop`.
+ Spawn `command` as a stdio language server rooted at `root_dir` and send the initial LSP `initialize` request.
+ Caller drives reads via `read_next_frame` (e.g. on a worker thread through qbui's `Handle.spawn`) and decodes each
+ frame on the owner thread via `process_frame`. Release with `stop`.
 *>
 fn LspClient*? start(String[] command, String root_dir, Allocator allocator = mem) {
 	if (!command.len) return START_FAILED~;
-	// shortcut: qbui gap No child process or pipe watcher in App (REQ-APP-003), remove when qbui has it
-	Process? proc = process::spawn(command, options: SpawnOptions.INHERIT_ENV | SpawnOptions.NO_WINDOW);
+	Process? proc = process::spawn(
+		command,
+		options: SpawnOptions.INHERIT_ENV | SpawnOptions.NO_WINDOW,
+		in: process::CAPTURE,
+		out: process::CAPTURE,
+		err: process::CAPTURE
+	);
 	if (catch proc) return START_FAILED~;
 
 	LspClient* client = alloc::new(allocator, LspClient);
 	client.allocator = allocator;
 	client.process = proc;
 	client.next_id = 1;
-	client.inbox.init(&client.wire_alloc);
+	client.reader.init(&client.wire_alloc);
 	client.pending.init(allocator);
 	client.trigger_chars.init(allocator);
-	if (catch client.write_lock.init()) {
+	if (catch client.read_lock.init()) {
 		(void)client.process.terminate();
 		(void)client.process.destroy();
-		client.inbox.free();
+		client.reader.free();
 		client.pending.free();
 		client.trigger_chars.free();
 		alloc::free(allocator, client);
 		return START_FAILED~;
 	}
-	if (catch client.inbox_lock.init()) {
-		client.write_lock.destroy();
+	if (catch client.read_done.init()) {
+		client.read_lock.destroy();
 		(void)client.process.terminate();
 		(void)client.process.destroy();
-		client.inbox.free();
+		client.reader.free();
 		client.pending.free();
 		client.trigger_chars.free();
 		alloc::free(allocator, client);
 		return START_FAILED~;
 	}
 	client.root_uri = root_dir.len ? path_to_uri(allocator, root_dir) : (String) { };
-
-	if (catch client.reader_thread.create(&stdout_reader_main, client)) {
-		client.stop();
-		return START_FAILED~;
-	}
-	client.reader_started = true;
 	if (@ok(client.stderr_thread.create(&stderr_drain_main, client))) {
 		client.stderr_started = true;
 	}
@@ -497,10 +504,15 @@ fn LspClient*? start(String[] command, String root_dir, Allocator allocator = me
 	return client;
 }
 
-<* Shut down the language server process cleanly, join its reader threads and free `self`. *>
+<*
+ Shut down the language server process cleanly, wait for any in-flight `read_next_frame` call to return,
+ and free `self`. Call on the owner thread.
+*>
 fn void LspClient.stop(&self) {
 	if (!self) return;
-	self.stopping = true;
+	self.read_lock.@in_lock() {
+		self.stopping = true;
+	};
 	@pool() {
 		long shut_id = self.next_id++;
 		String shut = build_shutdown_request(tmem, shut_id);
@@ -519,20 +531,20 @@ fn void LspClient.stop(&self) {
 		(void)self.process.join();
 	}
 
-	if (self.reader_started) (void)self.reader_thread.join();
+	// Wait until any worker thread inside `read_next_frame` has observed EOF and exited.
+	self.read_lock.@in_lock() {
+		while (self.reading) (void)self.read_done.wait(&self.read_lock);
+	};
 	if (self.stderr_started) (void)self.stderr_thread.join();
 	(void)self.process.destroy();
 
-	self.inbox_lock.@in_lock() {
-		foreach (raw : self.inbox) raw.free(&self.wire_alloc);
-		self.inbox.free();
-	};
+	self.reader.free();
 	self.pending.free();
 	foreach (tc : self.trigger_chars) tc.free(self.allocator);
 	self.trigger_chars.free();
 	if (self.root_uri.ptr) self.root_uri.free(self.allocator);
-	self.inbox_lock.destroy();
-	self.write_lock.destroy();
+	(void)self.read_done.destroy();
+	self.read_lock.destroy();
 	Allocator a = self.allocator;
 	alloc::free(a, self);
 }
@@ -624,33 +636,79 @@ fn long? LspClient.request_hover(&self, String uri, Position pos) {
 }
 
 <*
- Drain all buffered messages from the server, decode them into `LspEvent`s allocated in `self.allocator`,
- and append them to `out`. Returns the number of events appended.
+ Block until one complete `Content-Length` framed JSON payload arrives from the server's stdout, returning it
+ allocated in `self.wire_alloc` (consume with `process_frame` or `free_raw_frame`), or empty on EOF / shutdown.
+ Intended to run on a worker thread (one call in flight at a time, e.g. via qbui's `Handle.spawn`).
 *>
-fn sz LspClient.poll(&self, List{LspEvent}* out) {
-	sz added = 0;
-	List{String} batch;
-	batch.init(&self.wire_alloc);
-	defer batch.free();
-
-	bool eof = false;
-	self.inbox_lock.@in_lock() {
-		foreach (raw : self.inbox) batch.push(raw);
-		self.inbox.clear();
-		eof = self.reader_eof;
+fn String LspClient.read_next_frame(&self) {
+	bool aborted = false;
+	self.read_lock.@in_lock() {
+		if (self.stopping) {
+			aborted = true;
+		} else {
+			self.reading = true;
+		}
 	};
-
-	foreach (raw : batch) {
-		defer raw.free(&self.wire_alloc);
-		if (handle_incoming_frame(self, raw, out)) added++;
+	if (aborted) return (String) { };
+	defer {
+		self.read_lock.@in_lock() {
+			self.reading = false;
+			(void)self.read_done.broadcast();
+		};
 	}
 
-	if (eof && !self.exit_reported) {
-		self.exit_reported = true;
-		out.push({ .kind = SERVER_EXITED });
-		added++;
+	if (try ready = self.reader.next_frame(&self.wire_alloc)) {
+		if (is_stopping(self)) {
+			ready.free(&self.wire_alloc);
+			return (String) { };
+		}
+		return ready;
 	}
-	return added;
+
+	char[4096] chunk;
+	while (!is_stopping(self)) {
+		sz? n = self.process.read_stdout(&chunk[0], chunk.len);
+		if (catch n) return (String) { };
+		if (n <= 0) return (String) { };
+		self.reader.feed(chunk[:n]);
+		String? frame = self.reader.next_frame(&self.wire_alloc);
+		if (try frame) {
+			if (is_stopping(self)) {
+				frame.free(&self.wire_alloc);
+				return (String) { };
+			}
+			return frame;
+		}
+		if (@catch(frame) != NOT_FOUND) return (String) { };
+	}
+	return (String) { };
+}
+
+<*
+ Decode one raw frame returned by `read_next_frame` on the owner thread, freeing `raw_frame`, updating client
+ state (sending `initialized` or replying to server requests), and appending any decoded `LspEvent` to `out`.
+ An empty `raw_frame` marks EOF and appends `SERVER_EXITED`. Returns true when an event was appended.
+*>
+fn bool LspClient.process_frame(&self, String raw_frame, List{LspEvent}* out) {
+	if (!raw_frame.len) {
+		free_raw_frame(raw_frame);
+		if (!self.exit_reported) {
+			self.exit_reported = true;
+			out.push({ .kind = SERVER_EXITED });
+			return true;
+		}
+		return false;
+	}
+	defer free_raw_frame(raw_frame);
+	return handle_incoming_frame(self, raw_frame, out);
+}
+
+fn bool is_stopping(LspClient* self) @private {
+	bool stop = false;
+	self.read_lock.@in_lock() {
+		stop = self.stopping;
+	};
+	return stop;
 }
 
 fn void? send_initialize(LspClient* self) @private {
@@ -665,12 +723,9 @@ fn void? send_initialize(LspClient* self) @private {
 fn void? send_raw(LspClient* self, String body) @private {
 	@pool() {
 		String wire = jsonrpc::frame_message(tmem, body);
-		bool ok = false;
-		self.write_lock.@in_lock() {
-			sz? written = self.process.write_stdin((char[])wire);
-			if (try written && written == wire.len) ok = true;
-		};
-		if (!ok) return WRITE_FAILED~;
+		sz? written = self.process.write_stdin((char[])wire);
+		if (catch written) return WRITE_FAILED~;
+		if (written != wire.len) return WRITE_FAILED~;
 	};
 }
 
@@ -734,39 +789,6 @@ fn void extract_server_capabilities(LspClient* self, Object* root) @private {
 			self.trigger_chars.push(s.copy(self.allocator));
 		}
 	}
-}
-
-fn int stdout_reader_main(void* arg) @private {
-	LspClient* self = arg;
-	jsonrpc::FrameReader reader;
-	reader.init(&self.wire_alloc);
-	defer reader.free();
-
-	char[4096] chunk;
-	while (true) {
-		sz? n = self.process.read_stdout(&chunk[0], chunk.len);
-		if (catch n) break;
-		if (n <= 0) break;
-		reader.feed(chunk[:n]);
-		while (true) {
-			String? frame = reader.next_frame(&self.wire_alloc);
-			if (catch err = frame) {
-				if (err == NOT_FOUND) break;
-				// Malformed frame: stop reading to avoid spinning on corrupt stream.
-				self.inbox_lock.@in_lock() {
-					self.reader_eof = true;
-				};
-				return 0;
-			}
-			self.inbox_lock.@in_lock() {
-				self.inbox.push(frame);
-			};
-		}
-	}
-	self.inbox_lock.@in_lock() {
-		self.reader_eof = true;
-	};
-	return 0;
 }
 
 fn int stderr_drain_main(void* arg) @private {
