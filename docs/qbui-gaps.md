@@ -19,7 +19,32 @@ Each entry:
 
 Parts written in qbed for the kit: `<file>` — what it does, its API, its tests.
 
+- `src/kit_candidates/file_tree.c3` — lazy-loading collapsible directory tree with dirs-first sorting, active-file highlight, and virtualized row rendering (`FileTree`, `TreeRow`, `FileTreeLook`, `file_tree`, `load`, `toggle`, `set_active`, `kit::on_change`); tests in `test/file_tree_test.c3`.
+- `src/kit_candidates/tab_strip.c3` — horizontally-scrollable strip of closeable tabs built on `kit::headless::@tab` with modified marks, optional detail hints, close buttons, middle-click close, and an optional add button (`TabItem`, `TabStripLook`, `@tab_strip`); tests in `test/tab_strip_test.c3`.
+- `src/kit_candidates/title_bar.c3` — draggable custom window title bar matching the tab strip height, with macOS `TRANSPARENT` traffic-light placement and Linux/Windows `NONE` minimize/maximize/close buttons (`TitleBarOptions`, `platform_titlebar`, `platform_traffic_lights`, `platform_title_bar_options`, `title_bar`); tests in `test/title_bar_test.c3`.
+- `src/kit_candidates/confirm_dialog.c3` — modal confirmation prompt built on `kit::@dialog` with title, body message, optional left-aligned destructive action, and cancel/confirm buttons (`ConfirmDialogOptions`, `confirm_dialog`); tests in `test/confirm_dialog_test.c3`.
+
 ## Open
+
+### Bundled icon set lacks file, folder, sidebar and window-control icons
+
+- Step: 2
+- Tried: Drawing folder, open-folder, file, sidebar, and window maximize/restore icons from qbui's `IconName`.
+- Got: `IconName` only ships 8 primitives (`CHECK`, `CLOSE`, `PLUS`, `MINUS`, `CHEVRON_UP`, `CHEVRON_DOWN`, `CHEVRON_LEFT`, `CHEVRON_RIGHT`).
+- Expected: A broader bundled icon set in qbui covering common editor/workspace chrome (folder, open folder, file, sidebar/panel, maximize/restore) so qbed and kit candidates can drop their inline SVGs.
+- Smallest code: `qbui_core` `src/icon.c3:35-58` (`IconName`), `src/icons.c3`, `src/kit_candidates/file_tree.c3`, `src/kit_candidates/title_bar.c3`.
+- Workaround in qbed: `shortcut:` comments in `src/icons.c3`, `src/kit_candidates/file_tree.c3`, and `src/kit_candidates/title_bar.c3`.
+
+### No window minimize or maximize API
+
+- Step: 2
+- Tried: Wiring the custom title bar's minimize and maximize/restore buttons on Linux and Windows (`Titlebar.NONE`) through `Cx` / `Surface`.
+- Got: `Surface` (`qbui_core` `src/platform.c3`) only exposes `close()` (via `cx.close_window()`), with no API to minimize, maximize/restore, or query whether a window is maximized.
+- Expected: Cross-platform window state actions on `Cx` / `Surface` (such as `cx.minimize_window()`, `cx.toggle_maximize()`, `cx.window_maximized()`) implemented in the platform backends so frameless (`Titlebar.NONE`) title bars work on Linux and Windows without platform code in apps.
+- Smallest code: `qbui_core` `src/platform.c3:211-256` (`interface Surface`) and `src/workspace.c3` (`render_title_bar`).
+- Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (`render_title_bar`); Close is wired to `Workspace.request_close`, while Minimize and Maximize render disabled until qbui exposes them.
+
+## Fixed
 
 ### FileDialog cannot choose a folder
 
@@ -28,16 +53,8 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 - Got: `FileDialogKind` only has `OPEN` and `SAVE`, and `FileDialog` has no directory-selection flag or kind, so `cx.choose_files` can only pick files, not a workspace folder.
 - Expected: A folder-picking mode on `FileDialog` (e.g. `FileDialogKind.FOLDER` or `bool directories`) wired to each platform backend (`NSOpenPanel.canChooseDirectories`, Windows `FOS_PICKFOLDERS`, Linux portal `directory`).
 - Smallest code: `qbui_core` `src/file_dialog.c3:5-18` (`FileDialogKind` / `FileDialog`).
-- Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (`set_menus`); workspace folders are opened via the CLI argument (`qbed <dir>`).
-
-### Bundled icon set lacks file, folder and sidebar icons
-
-- Step: 2
-- Tried: Drawing folder, open-folder, file, and sidebar toggle icons in the workspace file tree and tab strip from qbui's `IconName`.
-- Got: `IconName` only ships 8 primitives (`CHECK`, `CLOSE`, `PLUS`, `MINUS`, `CHEVRON_UP`, `CHEVRON_DOWN`, `CHEVRON_LEFT`, `CHEVRON_RIGHT`).
-- Expected: A broader bundled icon set in qbui covering common editor/workspace chrome (folder, open folder, file, sidebar/panel) so qbed can drop its inline SVGs.
-- Smallest code: `qbui_core` `src/icon.c3:35-58` (`IconName`) and `src/icons.c3`.
-- Workaround in qbed: `shortcut:` comment in `src/icons.c3` (`WorkspaceIcon` enum with inline SVGs).
+- Workaround in qbed: removed; `File -> Open Folder…` now uses `FileDialogKind.FOLDER`.
+- Fixed in qbui b489097: `FileDialogKind.FOLDER` lets `cx.choose_files` choose folders on macOS, Linux and Windows.
 
 ### headless::@splitter cannot draw a 1px divider inside its 5px drag hit area
 
@@ -46,9 +63,8 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 - Got: `headless::SPLITTER` is fixed at `5` logical pixels and `headless::@splitter` emits a childless `cx.box` of that full width, so a skin can only paint a solid 5px bar rather than a 1px line inside a 5px hit box.
 - Expected: Either a container form of `headless::@splitter` that accepts a body (to place a 1px line inside the drag box) or a configurable splitter thickness/visual-line option on `Split`.
 - Smallest code: `qbui_kit` `src/headless/split.c3:7, 82-90` (`SPLITTER` and `@splitter`), `src/theme.c3` (`workspace_split_skin`).
-- Workaround in qbed: `shortcut:` comment in `src/theme.c3` (`workspace_split_skin` paints the 5px splitter in `t.surface` and `render_editor_pane` draws a separate 1px `t.border` on pane 1's left edge).
-
-## Fixed
+- Workaround in qbed: removed; `workspace_split_skin` now draws the 1px divider directly inside `headless::@splitter`.
+- Fixed in qbui f76f07f: `headless::@splitter` takes a body with `bool active` (hovered or dragging) so a skin can draw a thin line inside the 5px grip.
 
 ### Editor.look cannot follow theme changes
 
