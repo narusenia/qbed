@@ -74,6 +74,7 @@ struct Workspace {
 	entity::Handle{kit::Dock} dock;
 	entity::Handle{kit::FileTree} tree;
 	entity::Handle{kit::CommandPalette} palette;
+	entity::Handle{kit::Toaster} toaster;
 	entity::Handle{kit::TextField} find_input;
 	entity::Handle{kit::TextField} goto_input;
 	bool find_open;
@@ -97,6 +98,7 @@ struct Workspace {
 	DString output; // workspace activity log shown in the Output panel
 	String root_dir; // heap path of the open workspace folder; empty when none
 	String status; // heap transient message for the status bar; empty when none
+	String startup_settings_warning; // heap warning summary queued at startup until first render can toast it
 	bool status_error; // true when `status` describes a failure
 	PendingAction pending; // non-NONE while the unsaved-changes dialog is showing
 	ulong pending_tab; // id of the tab currently being confirmed
@@ -142,6 +144,7 @@ fn entity::Handle{Workspace} create_workspace(
 		.bar = entity::create(app, menu),
 		.tree = entity::create(app, ft),
 		.palette = entity::create(app, kit::command_palette(app)),
+		.toaster = entity::create(app, kit::toaster()),
 		.find_input = entity::create(app, find_tf),
 		.goto_input = entity::create(app, goto_tf),
 		.watch_settings = watch_settings,
@@ -168,6 +171,7 @@ fn entity::Handle{Workspace} create_workspace(
 		}
 		(void)ws.settings.reload(&warnings);
 		report_settings_warnings(&ws, &warnings);
+		if (warnings.len() && ws.status.len) replace_string(&ws.startup_settings_warning, ws.status);
 	}
 
 	if (root_dir.len) replace_string(&ws.root_dir, root_dir);
@@ -217,6 +221,7 @@ fn void Workspace.free(&self) {
 	self.output.free();
 	if (self.root_dir.ptr) self.root_dir.free(mem);
 	if (self.status.ptr) self.status.free(mem);
+	if (self.startup_settings_warning.ptr) self.startup_settings_warning.free(mem);
 }
 
 <* The file name of `path`, or "untitled" when `path` is empty. *>
@@ -351,12 +356,20 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 			logging::error("cannot read %s: %s", target, err);
 			self.append_output(string::tformat("cannot read %s: %s", target, err));
 			self.set_status(string::tformat("Cannot read %s: %s", file_name(target), err), is_error: true);
+			kit::toast(
+				cx,
+				self.toaster,
+				"Cannot read file",
+				description: string::tformat("%s: %s", file_name(target), err),
+				kind: ERROR
+			);
 			return false;
 		}
 		if (is_binary_data(data)) {
 			logging::warn("refusing to open binary file %s", target);
 			self.append_output(string::tformat("refused binary file %s", target));
 			self.set_status(string::tformat("Cannot open binary file %s", file_name(target)), is_error: true);
+			kit::toast(cx, self.toaster, "Cannot open binary file", description: file_name(target), kind: WARNING);
 			return false;
 		}
 		if (can_reuse_empty_tab(self, cx)) {
@@ -476,6 +489,7 @@ fn bool Workspace.open_folder(&self, Cx* cx, String dir) {
 		};
 		if (!ok) {
 			self.set_status(string::tformat("Cannot open folder %s", file_name(target)), is_error: true);
+			kit::toast(cx, self.toaster, "Cannot open folder", description: file_name(target), kind: ERROR);
 			return false;
 		}
 		replace_string(&self.root_dir, target);
@@ -672,6 +686,14 @@ fn void Workspace.toggle_output(&self, Cx* cx) {
 	if (self.pending != NONE) return;
 	self.dock.@change(cx ; kit::Dock* d) {
 		dock_toggle_panel(d, PANEL_OUTPUT);
+	};
+}
+
+<* Show the Output dock panel (used by error toast action buttons). *>
+fn void Workspace.show_output(&self, Cx* cx) {
+	if (self.pending != NONE) return;
+	self.dock.@change(cx ; kit::Dock* d) {
+		dock_show_panel(d, PANEL_OUTPUT);
 	};
 }
 
@@ -907,9 +929,28 @@ fn void Workspace.reload_settings(&self, Cx* cx, bool from_watcher = false) {
 	}
 	if (!ok) {
 		report_settings_warnings(self, &warnings);
+		kit::toast(
+			cx,
+			self.toaster,
+			"Settings error",
+			description: self.status,
+			kind: ERROR,
+			duration: kit::TOAST_FOREVER,
+			action: "Output",
+			on_action: cx.on_click(&Workspace.show_output)
+		);
 		return;
 	}
-	self.set_status(from_watcher ? "Reloaded settings" : "Settings reloaded");
+	String msg = from_watcher ? "Reloaded settings" : "Settings reloaded";
+	self.set_status(msg);
+	kit::toast(
+		cx,
+		self.toaster,
+		msg,
+		description: "Themes and keymap updated",
+		kind: SUCCESS,
+		duration: qbui::ms(2500)
+	);
 	logging::info("reloaded settings from %s", self.settings.config_dir);
 	self.append_output("reloaded settings");
 }
@@ -923,6 +964,13 @@ fn void Workspace.open_settings_file(&self, Cx* cx, String file_name) {
 			String? default_dir = config_dir_path(tmem);
 			if (catch err = default_dir) {
 				self.set_status(string::tformat("Cannot locate config folder: %s", err), is_error: true);
+				kit::toast(
+					cx,
+					self.toaster,
+					"Cannot locate config folder",
+					description: string::tformat("%s", err),
+					kind: ERROR
+				);
 				return;
 			}
 			dir = default_dir;
@@ -933,6 +981,13 @@ fn void Workspace.open_settings_file(&self, Cx* cx, String file_name) {
 		if (catch err = target) {
 			logging::error("cannot create %s: %s", file_name, err);
 			self.set_status(string::tformat("Cannot create %s: %s", file_name, err), is_error: true);
+			kit::toast(
+				cx,
+				self.toaster,
+				"Cannot create settings file",
+				description: string::tformat("%s: %s", file_name, err),
+				kind: ERROR
+			);
 			return;
 		}
 		(void)self.open_file(cx, target);
@@ -1120,6 +1175,19 @@ fn void Workspace.render(&self, Cx* cx) {
 	Tab* active = self.active_tab();
 	kit::Editor* active_ed = active ? active.editor.get(cx)!! : null;
 	bool active_modified = active_ed ? active_ed.modified() : false;
+	if (self.startup_settings_warning.len) {
+		kit::toast(
+			cx,
+			self.toaster,
+			"Settings error",
+			description: self.startup_settings_warning,
+			kind: ERROR,
+			duration: kit::TOAST_FOREVER,
+			action: "Output",
+			on_action: cx.on_click(&Workspace.show_output)
+		);
+		replace_string(&self.startup_settings_warning, "");
+	}
 	lsp_ensure_started(self, cx);
 
 	if (self.pending != NONE) {
@@ -1174,6 +1242,10 @@ fn void Workspace.render(&self, Cx* cx) {
 			}
 		};
 		render_status_bar(self, cx, dock, active, active_ed, t, active_modified);
+		kit::ToastLook toast_look = workspace_toast_look(t);
+		kit::@toasts(cx, self.toaster, WORKSPACE_TOAST_STACK ; kit::Toast* toast) {
+			kit::toast_card(cx, self.toaster, toast, toast_look);
+		};
 		cx.view(self.palette);
 		if (self.settings_open) render_settings_modal(self, cx, t);
 		if (self.pending != NONE) render_unsaved_dialog(self, cx, t, modified_count);
@@ -1323,6 +1395,13 @@ fn bool save_tab_to(Workspace* self, Cx* cx, sz index, String path) @private {
 		if (catch err = file::save(path, e.text(tmem))) {
 			logging::error("cannot write %s: %s", path, err);
 			self.set_status(string::tformat("Cannot write %s: %s", file_name(path), err), is_error: true);
+			kit::toast(
+				cx,
+				self.toaster,
+				"Could not save file",
+				description: string::tformat("%s: %s", file_name(path), err),
+				kind: ERROR
+			);
 			return false;
 		}
 		replace_string(&tab.path, normalized_path(path));
@@ -1351,6 +1430,14 @@ fn bool save_tab_to(Workspace* self, Cx* cx, sz index, String path) @private {
 	logging::info("saved %s", tab.path);
 	@pool() {
 		self.append_output(string::tformat("saved %s", tab.path));
+		kit::toast(
+			cx,
+			self.toaster,
+			"Saved",
+			description: display_path(tab.path, self.root_dir),
+			kind: SUCCESS,
+			duration: qbui::ms(2500)
+		);
 	};
 	if (is_active_settings_file(self, tab.path)) {
 		self.reload_settings(cx, from_watcher: false);

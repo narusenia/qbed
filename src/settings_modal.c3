@@ -39,7 +39,9 @@ fn void Workspace.select_theme_preset(&self, Cx* cx, usz index) {
 	apply_loaded_themes(self, cx);
 	foreach (&tab : self.tabs) (void)tab.editor.notify(cx);
 	@pool() {
-		self.set_status(string::tformat("Theme: %s", preset.label));
+		String label = string::tformat("Theme: %s", preset.label);
+		self.set_status(label);
+		kit::toast(cx, self.toaster, label, kind: INFO, duration: qbui::ms(2000));
 	};
 }
 

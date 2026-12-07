@@ -55,7 +55,7 @@ fn bool has_bg_run_at(TextRun[] runs, sz offset) {
 }
 
 module qbed_ux_test @test;
-import qbed, qbui, qbui::entity, qbui::kit, std::os::env;
+import qbed, qbui, qbui::entity, qbui::kit, std::io::file, std::io::path, std::os::env, std::time;
 
 fn void completion_popup_look_and_detail_formatting_stay_compact() {
 	Theme dark = qbed::DARK_THEME;
@@ -215,4 +215,69 @@ fn void context_menu_shows_compact_zed_layout_with_formatted_shortcuts() {
 	test::@check(menu_card.rect.w >= 236f);
 	test::@check(qbed_ux_test::find_text(app.root_tree(), "F12") != null);
 	test::@check(qbed_ux_test::find_text(app.root_tree(), "Find…") != null);
+}
+
+fn void toasts_report_saves_and_settings_errors_with_output_action() {
+	@pool() {
+		path::Path dir = path::temp_directory(tmem)!!.tappend("qbed_step8_toasts")!!;
+		if (path::exists(dir)) (void)path::rmtree(dir);
+		path::mkdir(dir, recursive: true)!!;
+		defer (void)path::rmtree(dir);
+
+		path::Path note = dir.tappend("note.txt")!!;
+		file::save(note, "hello\n")!!;
+		path::Path themes = dir.tappend(qbed::THEMES_FILE_NAME)!!;
+		file::save(themes, `{ invalid`)!!;
+
+		App app;
+		app.init(mem);
+		defer app.free();
+		app.set_time((Duration)0);
+		app.set_theme(qbed::DARK_THEME, (Duration)0);
+		foreach (name : qbed_ux_test::UX_TEST_FONTS) {
+			if (@ok(app.load_system_font(name))) break;
+		}
+		WorkspaceHandle ws = qbed::create_workspace(
+			&app,
+			path: note,
+			text: "hello\n",
+			enable_lsp: false,
+			config_dir: dir
+		);
+		app.set_root(ws);
+		entity::Handle{kit::Editor} ed = ws.get(&app)!!.active_editor();
+		if (ed.generation) app.set_focus(ed.index, ed.generation);
+		qbed_ux_test::@step(&app);
+		qbed_ux_test::@step(&app);
+
+		// Startup malformed themes.json shows a persistent ERROR toast with an "Output" action button.
+		kit::Toaster* toaster = ws.get(&app)!!.toaster.get(&app)!!;
+		test::eq(toaster.toasts.len(), 1);
+		test::eq(toaster.toasts[0].kind, kit::ToastKind.ERROR);
+		test::eq(toaster.toasts[0].title, "Settings error");
+		test::eq(toaster.toasts[0].duration, kit::TOAST_FOREVER);
+		Element* action_btn = qbed_ux_test::find_text(app.root_tree(), "Output");
+		test::@check(action_btn != null, "settings error toast should show an Output action button");
+		test::@check(!qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_OUTPUT));
+
+		// Clicking the "Output" action opens the Output panel and dismisses the toast.
+		float ax = action_btn.rect.x + action_btn.rect.w / 2;
+		float ay = action_btn.rect.y + action_btn.rect.h / 2;
+		app.pointer({ .kind = POINTER_DOWN, .x = ax, .y = ay, .button = qbui::LEFT_BUTTON, .clicks = 1 });
+		app.pointer({ .kind = POINTER_UP, .x = ax, .y = ay, .button = qbui::LEFT_BUTTON });
+		qbed_ux_test::@step(&app);
+		test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_OUTPUT));
+		test::@check(toaster.toasts[0].dismissed);
+
+		// Saving a file pushes a SUCCESS toast showing the file name.
+		app.set_focus(ed.index, ed.generation);
+		app.text({ .kind = TEXT, .text = "!" });
+		qbed_ux_test::@step(&app);
+		qbed_ux_test::press_primary(&app, 's');
+		test::@check(toaster.toasts.len() >= 1);
+		kit::Toast* latest = toaster.toasts[^1];
+		test::eq(latest.kind, kit::ToastKind.SUCCESS);
+		test::eq(latest.title, "Saved");
+		test::@check(latest.description.ends_with("note.txt"));
+	};
 }

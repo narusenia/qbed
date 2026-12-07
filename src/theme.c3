@@ -527,6 +527,33 @@ fn headless::DockLook workspace_dock_look(Theme* t) {
 	return look;
 }
 
+<* Compact Zed-like toast stack positioned cleanly above the 28px status bar. *>
+const kit::ToastStack WORKSPACE_TOAST_STACK = {
+	...kit::TOAST_STACK,
+	.offset = 36,
+	.width = 324,
+	.gap = 8,
+	.peek = 8,
+};
+
+<* Compact Zed-like toast card look for theme `t`. *>
+fn kit::ToastLook workspace_toast_look(Theme* t) {
+	kit::ToastLook look = kit::toast_look(t);
+	look.card.gap = t.space * 2;
+	look.card.p = t.space * 2.5f;
+	look.card.rounded = t.radius.md;
+	look.icon.w = 15;
+	look.title.font_size = t.font_size.sm + 1;
+	look.description.font_size = t.font_size.sm;
+	look.action.px = t.space * 2;
+	look.action.py = t.space * 0.75f;
+	look.action.rounded = t.radius.sm;
+	look.close_button.w = 18;
+	look.close_button.h = 18;
+	look.close_icon.w = 11;
+	return look;
+}
+
 <* The look of the editor's completion popup for theme `t`, bounded in width so long signatures stay readable. *>
 fn kit::TextLook completion_look(Theme* t) {
 	return {
