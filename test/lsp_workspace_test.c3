@@ -59,15 +59,15 @@ fn Element* find_text_containing(Element* e, String needle) {
 	return null;
 }
 
-fn Element* find_underlined_line(Element* e, String needle) {
+fn Element* find_underlined_line(Element* e, String needle, Color color) {
 	if (!e) return null;
 	if (e.text.contains(needle) && e.runs.len > 0) {
 		foreach (r : e.runs) {
-			if (r.underline && r.background.a > 0) return e;
+			if (r.wavy && r.underline_color == color && r.background.a == 0) return e;
 		}
 	}
 	for (Element* c = e.first_child; c; c = c.next) {
-		Element* found = find_underlined_line(c, needle);
+		Element* found = find_underlined_line(c, needle, color);
 		if (found) return found;
 	}
 	return null;
@@ -274,8 +274,12 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			Element* gutter_icon = qbed_lsp_test::find_gutter_icon_on_row(app.root_tree(), line_num, ed.row_height);
 			test::@check(gutter_icon != null, "diagnostic gutter icon not rendered left of line number 4");
 
-			Element* bad_line = qbed_lsp_test::find_underlined_line(app.root_tree(), `int x = "bad";`);
-			test::@check(bad_line != null, "diagnostic underline run not rendered on error line");
+			Element* bad_line = qbed_lsp_test::find_underlined_line(
+				app.root_tree(),
+				`int x = "bad";`,
+				qbed::DARK_THEME.danger
+			);
+			test::@check(bad_line != null, "diagnostic wavy underline run not rendered on error line");
 			test::@check(qbui::is_sorted(bad_line.runs), "diagnostic overlay broke TextRun sort order");
 
 			// F8 jumps to the diagnostic and displays its message in the status bar.

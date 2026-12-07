@@ -777,7 +777,6 @@ fn void overlay_diagnostic_runs(
 	List{TextRun}* runs
 ) @private {
 	if (!diags || !diags.len() || !line.len) return;
-	// shortcut: qbui gap TextRun lacks underline_color and wavy underline style, remove when qbui has it
 	foreach (&d : *diags) {
 		if (row < d.range.start.line || row > d.range.end.line) continue;
 		sz a = d.range.start.line == row ? lsp::utf16_col_to_byte(line, d.range.start.character) : 0;
@@ -785,19 +784,19 @@ fn void overlay_diagnostic_runs(
 		if (a >= line.len) a = prev_utf8_char_start(line, line.len);
 		if (b <= a) b = next_utf8_char_end(line, a);
 		if (b <= a) continue;
-		Color tint = diagnostic_tint(theme, d.severity);
-		apply_span_to_runs(runs, a, b, tint);
+		Color color = diagnostic_color(theme, d.severity);
+		apply_span_to_runs(runs, a, b, color);
 	}
 }
 
-fn void apply_span_to_runs(List{TextRun}* runs, sz start, sz end, Color tint) @private {
+fn void apply_span_to_runs(List{TextRun}* runs, sz start, sz end, Color underline_color) @private {
 	List{TextRun} merged;
 	merged.tinit(runs.len() + 4);
 	sz cursor = start;
 	foreach (run : *runs) {
 		if (run.end <= start || run.start >= end) {
 			if (cursor < end && run.start >= end) {
-				merged.push({ .start = cursor, .end = end, .background = tint, .underline = true });
+				merged.push({ .start = cursor, .end = end, .wavy = true, .underline_color = underline_color });
 				cursor = end;
 			}
 			merged.push(run);
@@ -811,13 +810,13 @@ fn void apply_span_to_runs(List{TextRun}* runs, sz start, sz end, Color tint) @p
 		sz ov_start = math::max(run.start, start);
 		sz ov_end = math::min(run.end, end);
 		if (cursor < ov_start) {
-			merged.push({ .start = cursor, .end = ov_start, .background = tint, .underline = true });
+			merged.push({ .start = cursor, .end = ov_start, .wavy = true, .underline_color = underline_color });
 		}
 		TextRun mid = run;
 		mid.start = ov_start;
 		mid.end = ov_end;
-		mid.underline = true;
-		if (!mid.background.a) mid.background = tint;
+		mid.wavy = true;
+		if (!mid.underline_color.a) mid.underline_color = underline_color;
 		merged.push(mid);
 		cursor = ov_end;
 		if (run.end > end) {
@@ -827,7 +826,7 @@ fn void apply_span_to_runs(List{TextRun}* runs, sz start, sz end, Color tint) @p
 		}
 	}
 	if (cursor < end) {
-		merged.push({ .start = cursor, .end = end, .background = tint, .underline = true });
+		merged.push({ .start = cursor, .end = end, .wavy = true, .underline_color = underline_color });
 	}
 	runs.clear();
 	foreach (r : merged) runs.push(r);
@@ -854,11 +853,6 @@ fn Color diagnostic_color(Theme* t, lsp::DiagnosticSeverity sev) @private {
 		case INFORMATION: return t.primary;
 		case HINT: return t.muted;
 	}
-}
-
-fn Color diagnostic_tint(Theme* t, lsp::DiagnosticSeverity sev) @private {
-	char alpha = t.dark ? 44 : 30;
-	return diagnostic_color(t, sev).alpha(alpha);
 }
 
 fn Lucide diagnostic_icon(lsp::DiagnosticSeverity sev) @private {
