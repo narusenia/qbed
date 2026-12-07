@@ -1,5 +1,5 @@
 module qbed_test;
-import qbed, kit_candidates, qbui, qbui::kit, qbui::entity, std::os::env, std::time;
+import qbed, qbui, qbui::kit, qbui::entity, std::os::env, std::time;
 
 alias WorkspaceHandle = entity::Handle{qbed::Workspace};
 
@@ -112,7 +112,7 @@ fn void click_tree_item(App* app, String label) {
 }
 
 module qbed_test @test;
-import qbed, kit_candidates, qbui, qbui::kit, qbui::entity, std::io::file, std::io::path, std::time;
+import qbed, qbui, qbui::kit, qbui::entity, std::io::file, std::io::path, std::time;
 
 fn void path_and_title_helpers_format_names_and_directories() {
 	test::eq(qbed::file_name(""), "untitled");
@@ -650,7 +650,7 @@ fn void command_palette_lists_every_menu_command_with_its_shortcut() {
 
 	// Cmd/Ctrl+Shift+P opens the command palette listing every menu command and its shortcut
 	press_primary(&app, 'p', shift: true);
-	kit_candidates::CommandPalette* pal = ws.get(&app)!!.palette.get(&app)!!;
+	kit::CommandPalette* pal = ws.get(&app)!!.palette.get(&app)!!;
 	test::@check(pal.open);
 	test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.COMMANDS);
 	test::eq(pal.items.len(), menu_commands);

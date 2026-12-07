@@ -1,7 +1,7 @@
 // Multi-tab workspace view: custom title bar, collapsible file tree sidebar, tab strip, code editors,
 // menus, status bar, and unsaved-changes confirmation.
 module qbed;
-import qbed::logging, kit_candidates, qbui, qbui::kit, qbui::entity, rope, std::collections::list, std::io::file, std::io::path, std::os::env;
+import qbed::logging, qbui, qbui::kit, qbui::entity, rope, std::collections::list, std::io::file, std::io::path, std::os::env;
 
 <* Height of the top tab strip, custom title bar and matching sidebar header, in logical pixels. *>
 const float TAB_BAR_HEIGHT = kit::TAB_STRIP_HEIGHT;
@@ -46,7 +46,7 @@ struct Workspace {
 	entity::Handle{kit::MenuBar} bar;
 	entity::Handle{kit::Split} sidebar;
 	entity::Handle{kit::FileTree} tree;
-	entity::Handle{kit_candidates::CommandPalette} palette;
+	entity::Handle{kit::CommandPalette} palette;
 	PaletteMode palette_mode;
 	List{CommandId} palette_commands; // parallels items shown in COMMANDS mode
 	List{WorkspaceFile} palette_files; // parallels items shown in FILES mode
@@ -85,7 +85,7 @@ fn entity::Handle{Workspace} create_workspace(
 		.bar = entity::create(app, kit::menu_bar()),
 		.sidebar = entity::create(app, split),
 		.tree = entity::create(app, ft),
-		.palette = entity::create(app, kit_candidates::command_palette(app)),
+		.palette = entity::create(app, kit::command_palette(app)),
 		.follows_system_theme = true,
 	};
 	ws.tabs.init(mem);
@@ -459,7 +459,7 @@ fn void Workspace.open_command_palette(&self, Cx* cx) {
 	}
 	self.palette_commands.clear();
 	@pool() {
-		kit_candidates::PaletteItem[] items = mem::temp_array(kit_candidates::PaletteItem, WORKSPACE_COMMANDS.len);
+		kit::PaletteItem[] items = mem::temp_array(kit::PaletteItem, WORKSPACE_COMMANDS.len);
 		bool has_tab = self.active >= 0;
 		foreach (i, spec : WORKSPACE_COMMANDS) {
 			self.palette_commands.push(spec.id);
@@ -470,7 +470,7 @@ fn void Workspace.open_command_palette(&self, Cx* cx) {
 			};
 		}
 		self.palette_mode = COMMANDS;
-		self.palette.@change(cx ; kit_candidates::CommandPalette* pal) {
+		self.palette.@change(cx ; kit::CommandPalette* pal) {
 			pal.open_items(cx, items, placeholder: "Run a command…", empty_message: "No matching commands");
 		};
 	};
@@ -494,14 +494,14 @@ fn void Workspace.open_file_search(&self, Cx* cx) {
 		}
 	}
 	@pool() {
-		kit_candidates::PaletteItem[] items = mem::temp_array(kit_candidates::PaletteItem, self.palette_files.len());
+		kit::PaletteItem[] items = mem::temp_array(kit::PaletteItem, self.palette_files.len());
 		foreach (i, &f : self.palette_files) {
 			items[i] = { .label = f.rel_path };
 		}
 		self.palette_mode = FILES;
 		String empty = self.root_dir.len ? "No matching files"
 			: "No folder open — use Open Folder… to search files";
-		self.palette.@change(cx ; kit_candidates::CommandPalette* pal) {
+		self.palette.@change(cx ; kit::CommandPalette* pal) {
 			pal.open_items(cx, items, placeholder: "Open file by name…", empty_message: empty);
 		};
 	};
@@ -646,7 +646,7 @@ fn void Workspace.render(&self, Cx* cx) {
 	set_menus(self, cx, t, sidebar_open, active != null, pal_open);
 	kit::on_change(cx, self.tree, cx.on_click(&Workspace.open_tree_selection));
 	kit::on_change(cx, self.palette, cx.on_click(&Workspace.palette_confirmed));
-	kit_candidates::on_palette_dismiss(cx, self.palette, cx.on_click(&Workspace.palette_dismissed));
+	kit::on_palette_dismiss(cx, self.palette, cx.on_click(&Workspace.palette_dismissed));
 	if (active) kit::on_change(cx, active.editor, cx.on_click(&Workspace.editor_changed));
 
 	Style root_style = {
@@ -836,7 +836,7 @@ fn void render_title_bar(Workspace* self, Cx* cx, Tab* active, bool active_modif
 
 fn void close_palette(Workspace* self, Cx* cx) @private {
 	self.palette_mode = NONE;
-	self.palette.@change(cx ; kit_candidates::CommandPalette* pal) {
+	self.palette.@change(cx ; kit::CommandPalette* pal) {
 		pal.close();
 	};
 }

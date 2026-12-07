@@ -19,9 +19,6 @@ Each entry:
 
 Parts written in qbed for the kit: `<file>` — what it does, its API, its tests.
 
-- `src/kit_candidates/fuzzy.c3` — case-insensitive subsequence fuzzy matcher and ranker with affine-gap scoring, path/word/camelCase boundary bonuses, basename preference, and match byte offsets (`FuzzyMatch`, `FuzzyRank`, `fuzzy_match`, `fuzzy_rank`); tests in `test/fuzzy_test.c3`.
-- `src/kit_candidates/command_palette.c3` — modal fuzzy command palette / quick picker built on `kit::TextField`, `headless::@modal`, `cx.@uniform_list`, and `qbui::Lucide.SEARCH`, with keyboard navigation (`Up`/`Down`/`Ctrl+P`/`Ctrl+N`/`PageUp`/`PageDown`/`Enter`/`Escape`), matched-character accent highlighting, disabled rows, backdrop click dismiss, and platform shortcut formatting (`PaletteItem`, `CommandPaletteLook`, `CommandPalette`, `command_palette`, `on_palette_dismiss`, `format_chord`); tests in `test/command_palette_test.c3`.
-
 ## Open
 
 ## Fixed
