@@ -41,7 +41,7 @@ fn void Workspace.select_theme_preset(&self, Cx* cx, usz index) {
 	@pool() {
 		String label = string::tformat("Theme: %s", preset.label);
 		self.set_status(label);
-		kit::toast(cx, self.toaster, label, kind: INFO, duration: qbui::ms(2000));
+		self.toaster.show(cx, { .title = label, .kind = INFO, .duration = qbui::ms(2000) });
 	};
 }
 

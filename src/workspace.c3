@@ -354,12 +354,13 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 			logging::error("cannot read %s: %s", target, err);
 			self.append_output(string::tformat("cannot read %s: %s", target, err));
 			self.set_status(string::tformat("Cannot read %s: %s", file_name(target), err), is_error: true);
-			kit::toast(
+			self.toaster.show(
 				cx,
-				self.toaster,
-				"Cannot read file",
-				description: string::tformat("%s: %s", file_name(target), err),
-				kind: ERROR
+				{
+					.title = "Cannot read file",
+					.description = string::tformat("%s: %s", file_name(target), err),
+					.kind = ERROR,
+				}
 			);
 			return false;
 		}
@@ -367,7 +368,10 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 			logging::warn("refusing to open binary file %s", target);
 			self.append_output(string::tformat("refused binary file %s", target));
 			self.set_status(string::tformat("Cannot open binary file %s", file_name(target)), is_error: true);
-			kit::toast(cx, self.toaster, "Cannot open binary file", description: file_name(target), kind: WARNING);
+			self.toaster.show(
+				cx,
+				{ .title = "Cannot open binary file", .description = file_name(target), .kind = WARNING }
+			);
 			return false;
 		}
 		if (can_reuse_empty_tab(self, cx)) {
@@ -495,7 +499,7 @@ fn bool Workspace.open_folder(&self, Cx* cx, String dir) {
 		};
 		if (!ok) {
 			self.set_status(string::tformat("Cannot open folder %s", file_name(target)), is_error: true);
-			kit::toast(cx, self.toaster, "Cannot open folder", description: file_name(target), kind: ERROR);
+			self.toaster.show(cx, { .title = "Cannot open folder", .description = file_name(target), .kind = ERROR });
 			return false;
 		}
 		replace_string(&self.root_dir, target);
@@ -919,27 +923,29 @@ fn void Workspace.reload_settings(&self, Cx* cx, bool from_watcher = false) {
 	}
 	if (!ok) {
 		report_settings_warnings(self, &warnings);
-		kit::toast(
+		self.toaster.show(
 			cx,
-			self.toaster,
-			"Settings error",
-			description: self.status,
-			kind: ERROR,
-			duration: kit::TOAST_FOREVER,
-			action: "Output",
-			on_action: cx.handler(&Workspace.show_output)
+			{
+				.title = "Settings error",
+				.description = self.status,
+				.kind = ERROR,
+				.duration = kit::TOAST_FOREVER,
+				.action = "Output",
+				.on_action = cx.handler(&Workspace.show_output),
+			}
 		);
 		return;
 	}
 	String msg = from_watcher ? "Reloaded settings" : "Settings reloaded";
 	self.set_status(msg);
-	kit::toast(
+	self.toaster.show(
 		cx,
-		self.toaster,
-		msg,
-		description: "Themes and keymap updated",
-		kind: SUCCESS,
-		duration: qbui::ms(2500)
+		{
+			.title = msg,
+			.description = "Themes and keymap updated",
+			.kind = SUCCESS,
+			.duration = qbui::ms(2500),
+		}
 	);
 	logging::info("reloaded settings from %s", self.settings.config_dir);
 	self.append_output("reloaded settings");
@@ -954,12 +960,13 @@ fn void Workspace.open_settings_file(&self, Cx* cx, String file_name) {
 			String? default_dir = config_dir_path(tmem);
 			if (catch err = default_dir) {
 				self.set_status(string::tformat("Cannot locate config folder: %s", err), is_error: true);
-				kit::toast(
+				self.toaster.show(
 					cx,
-					self.toaster,
-					"Cannot locate config folder",
-					description: string::tformat("%s", err),
-					kind: ERROR
+					{
+						.title = "Cannot locate config folder",
+						.description = string::tformat("%s", err),
+						.kind = ERROR,
+					}
 				);
 				return;
 			}
@@ -971,12 +978,13 @@ fn void Workspace.open_settings_file(&self, Cx* cx, String file_name) {
 		if (catch err = target) {
 			logging::error("cannot create %s: %s", file_name, err);
 			self.set_status(string::tformat("Cannot create %s: %s", file_name, err), is_error: true);
-			kit::toast(
+			self.toaster.show(
 				cx,
-				self.toaster,
-				"Cannot create settings file",
-				description: string::tformat("%s: %s", file_name, err),
-				kind: ERROR
+				{
+					.title = "Cannot create settings file",
+					.description = string::tformat("%s: %s", file_name, err),
+					.kind = ERROR,
+				}
 			);
 			return;
 		}
@@ -1146,15 +1154,16 @@ fn void Workspace.render(&self, Cx* cx) {
 	kit::Editor* active_ed = active ? active.editor.get(cx)!! : null;
 	bool active_modified = active_ed ? active_ed.modified() : false;
 	if (self.startup_settings_warning.len) {
-		kit::toast(
+		self.toaster.show(
 			cx,
-			self.toaster,
-			"Settings error",
-			description: self.startup_settings_warning,
-			kind: ERROR,
-			duration: kit::TOAST_FOREVER,
-			action: "Output",
-			on_action: cx.handler(&Workspace.show_output)
+			{
+				.title = "Settings error",
+				.description = self.startup_settings_warning,
+				.kind = ERROR,
+				.duration = kit::TOAST_FOREVER,
+				.action = "Output",
+				.on_action = cx.handler(&Workspace.show_output),
+			}
 		);
 		replace_string(&self.startup_settings_warning, "");
 	}
@@ -1355,12 +1364,13 @@ fn bool save_tab_to(Workspace* self, Cx* cx, sz index, String path) @private {
 		if (catch err = file::save(path, e.text(tmem))) {
 			logging::error("cannot write %s: %s", path, err);
 			self.set_status(string::tformat("Cannot write %s: %s", file_name(path), err), is_error: true);
-			kit::toast(
+			self.toaster.show(
 				cx,
-				self.toaster,
-				"Could not save file",
-				description: string::tformat("%s: %s", file_name(path), err),
-				kind: ERROR
+				{
+					.title = "Could not save file",
+					.description = string::tformat("%s: %s", file_name(path), err),
+					.kind = ERROR,
+				}
 			);
 			return false;
 		}
@@ -1390,13 +1400,14 @@ fn bool save_tab_to(Workspace* self, Cx* cx, sz index, String path) @private {
 	logging::info("saved %s", tab.path);
 	@pool() {
 		self.append_output(string::tformat("saved %s", tab.path));
-		kit::toast(
+		self.toaster.show(
 			cx,
-			self.toaster,
-			"Saved",
-			description: display_path(tab.path, self.root_dir),
-			kind: SUCCESS,
-			duration: qbui::ms(2500)
+			{
+				.title = "Saved",
+				.description = display_path(tab.path, self.root_dir),
+				.kind = SUCCESS,
+				.duration = qbui::ms(2500),
+			}
 		);
 	};
 	if (is_active_settings_file(self, tab.path)) {

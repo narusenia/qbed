@@ -247,7 +247,10 @@ fn void Workspace.go_to_definition(&self, Cx* cx) {
 	lsp_ensure_started(self, cx, tab.path);
 	if (!self.lsp.client || !self.lsp.client.is_ready()) {
 		self.set_status("C3 language server is not ready yet");
-		kit::toast(cx, self.toaster, "C3 language server is not ready yet", kind: INFO, duration: qbui::ms(2500));
+		self.toaster.show(
+			cx,
+			{ .title = "C3 language server is not ready yet", .kind = INFO, .duration = qbui::ms(2500) }
+		);
 		return;
 	}
 	lsp_sync_tab_now(self, cx, tab);
@@ -270,7 +273,10 @@ fn void Workspace.show_hover(&self, Cx* cx) {
 	lsp_ensure_started(self, cx, tab.path);
 	if (!self.lsp.client || !self.lsp.client.is_ready()) {
 		self.set_status("C3 language server is not ready yet");
-		kit::toast(cx, self.toaster, "C3 language server is not ready yet", kind: INFO, duration: qbui::ms(2500));
+		self.toaster.show(
+			cx,
+			{ .title = "C3 language server is not ready yet", .kind = INFO, .duration = qbui::ms(2500) }
+		);
 		return;
 	}
 	kit::Editor* ed = tab.editor.get(cx)!!;
@@ -369,15 +375,16 @@ fn void lsp_ensure_started(Workspace* self, Cx* cx, String hint_path = "") @priv
 			self.lsp.start_failed = true;
 			logging::warn("cannot start ccu-lsp: %s", err);
 			self.append_output(string::tformat("cannot start ccu-lsp: %s", err));
-			kit::toast(
+			self.toaster.show(
 				cx,
-				self.toaster,
-				"C3 language server failed to start",
-				description: string::tformat("ccu-lsp: %s", err),
-				kind: ERROR,
-				duration: kit::TOAST_FOREVER,
-				action: "Output",
-				on_action: cx.handler(&Workspace.show_output)
+				{
+					.title = "C3 language server failed to start",
+					.description = string::tformat("ccu-lsp: %s", err),
+					.kind = ERROR,
+					.duration = kit::TOAST_FOREVER,
+					.action = "Output",
+					.on_action = cx.handler(&Workspace.show_output),
+				}
 			);
 			return;
 		}
@@ -385,7 +392,10 @@ fn void lsp_ensure_started(Workspace* self, Cx* cx, String hint_path = "") @priv
 		self.lsp.session++;
 		replace_string(&self.lsp.root_dir, root);
 		String label = root.len ? file_name(root) : "workspace";
-		self.lsp.status_toast = kit::toast(cx, self.toaster, "Starting ccu-lsp…", description: label, kind: LOADING);
+		self.lsp.status_toast = self.toaster.show(
+			cx,
+			{ .title = "Starting ccu-lsp…", .description = label, .kind = LOADING }
+		);
 		logging::info("started ccu-lsp for %s", root.len ? root : "(no root)");
 		self.append_output(string::tformat("started ccu-lsp for %s", root.len ? root : "(no root)"));
 		spawn_next_lsp_read(self, cx);
@@ -406,7 +416,7 @@ fn void spawn_next_lsp_read(Workspace* self, Cx* cx) @private {
 fn void lsp_restart_for_root(Workspace* self, Cx* cx) @private {
 	self.stop_lsp();
 	if (self.lsp.status_toast) {
-		kit::dismiss_toast(cx, self.toaster, self.lsp.status_toast);
+		self.toaster.dismiss(cx, self.lsp.status_toast);
 		self.lsp.status_toast = 0;
 	}
 	if ((ulong)self.lsp.sync_timer) {
@@ -544,14 +554,15 @@ fn void apply_lsp_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 			if (self.lsp.status_toast) {
 				@pool() {
 					String label = self.lsp.root_dir.len ? file_name(self.lsp.root_dir) : "workspace";
-					kit::update_toast(
+					self.toaster.update(
 						cx,
-						self.toaster,
 						self.lsp.status_toast,
-						"ccu-lsp ready",
-						description: label,
-						kind: SUCCESS,
-						duration: qbui::ms(2500)
+						{
+							.title = "ccu-lsp ready",
+							.description = label,
+							.kind = SUCCESS,
+							.duration = qbui::ms(2500),
+						}
 					);
 				};
 				self.lsp.status_toast = 0;
@@ -570,30 +581,19 @@ fn void apply_lsp_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 		case SERVER_EXITED:
 			logging::warn("ccu-lsp process exited");
 			self.append_output("ccu-lsp process exited");
+			kit::Toast exited_toast = {
+				.title = "C3 language server exited",
+				.description = "ccu-lsp stopped unexpectedly",
+				.kind = ERROR,
+				.duration = kit::TOAST_FOREVER,
+				.action = "Output",
+				.on_action = cx.handler(&Workspace.show_output),
+			};
 			if (self.lsp.status_toast) {
-				kit::update_toast(
-					cx,
-					self.toaster,
-					self.lsp.status_toast,
-					"C3 language server exited",
-					description: "ccu-lsp stopped unexpectedly",
-					kind: ERROR,
-					duration: kit::TOAST_FOREVER,
-					action: "Output",
-					on_action: cx.handler(&Workspace.show_output)
-				);
+				self.toaster.update(cx, self.lsp.status_toast, exited_toast);
 				self.lsp.status_toast = 0;
 			} else {
-				kit::toast(
-					cx,
-					self.toaster,
-					"C3 language server exited",
-					description: "ccu-lsp stopped unexpectedly",
-					kind: ERROR,
-					duration: kit::TOAST_FOREVER,
-					action: "Output",
-					on_action: cx.handler(&Workspace.show_output)
-				);
+				self.toaster.show(cx, exited_toast);
 			}
 		case ERROR:
 			logging::warn("ccu-lsp request %d error: %s", ev.request_id, ev.error_message);
@@ -806,7 +806,7 @@ fn void apply_definition_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @priv
 	if (ev.request_id != self.lsp.definition_req_id) return;
 	if (!ev.locations.len()) {
 		self.set_status("No definition found");
-		kit::toast(cx, self.toaster, "No definition found", kind: INFO, duration: qbui::ms(2500));
+		self.toaster.show(cx, { .title = "No definition found", .kind = INFO, .duration = qbui::ms(2500) });
 		return;
 	}
 	lsp::Location* loc = &ev.locations[0];
