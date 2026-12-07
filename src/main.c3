@@ -1,11 +1,6 @@
-// Entry point, command-line file loading and monospace font selection for qbed.
+// Entry point, command-line workspace/file loading and monospace font selection for qbed.
 module qbed;
-import qbed::logging, qbui, qbui::kit, qbui::entity, std::io, std::io::file;
-
-// c3fmt off
-<* The command-line argument points to a directory rather than a file. *>
-excuse IS_DIRECTORY;
-// c3fmt on
+import qbed::logging, qbui, qbui::kit, qbui::entity, std::io, std::io::file, std::io::path;
 
 <* Monospace fonts tried in order across macOS, Linux and Windows. *>
 const String[*] MONOSPACE_FONTS = {
@@ -18,22 +13,37 @@ const String[*] MONOSPACE_FONTS = {
 	"Consolas",
 };
 
-<* File path and initial contents loaded from command-line arguments. *>
-struct InitialFile {
-	String path; // borrows from `args`, empty when no file was given
-	String text; // owned in the caller's allocator, empty when no file was given
+<*
+ Initial workspace folder or file loaded from command-line arguments; all non-empty strings are owned by the caller.
+*>
+struct StartupTarget {
+	String root_dir; // non-empty when args[1] names a directory
+	String path; // non-empty when args[1] names a file
+	String text; // file contents when args[1] names a file
+}
+
+<* Free any heap strings owned by `target` in `allocator`. *>
+fn void StartupTarget.free(&self, Allocator allocator) {
+	if (self.root_dir.ptr) self.root_dir.free(allocator);
+	if (self.path.ptr) self.path.free(allocator);
+	if (self.text.ptr) self.text.free(allocator);
+	*self = { };
 }
 
 <*
- Read the file given in `args[1]` into `allocator`, or return an empty InitialFile when no path was passed.
- Fails with IS_DIRECTORY for directories, or the underlying file fault when reading fails.
+ Inspect `args[1]` into `allocator`: a directory opens as `root_dir`, a file loads into `path`/`text`, and no argument
+ returns an empty StartupTarget. Fails with the underlying file fault when a file cannot be read.
 *>
-fn InitialFile? load_initial_file(Allocator allocator, String[] args) {
+fn StartupTarget? load_startup_target(Allocator allocator, String[] args) {
 	if (args.len <= 1) return { };
-	String path = args[1];
-	if (file::is_dir(path)) return IS_DIRECTORY~;
-	char[] data = file::load(allocator, path)!;
-	return { .path = path, .text = (String)data };
+	String arg = args[1];
+	if (file::is_dir(arg)) {
+		String abs = resolve_path(allocator, arg);
+		return { .root_dir = abs };
+	}
+	char[] data = file::load(allocator, arg)!;
+	String abs = resolve_path(allocator, arg);
+	return { .path = abs, .text = (String)data };
 }
 
 <* Load the first available monospace font from MONOSPACE_FONTS into `app`, or return 0 when none is installed. *>
@@ -48,13 +58,18 @@ fn FontId load_editor_font(App* app) {
 	return 0;
 }
 
+fn String resolve_path(Allocator allocator, String raw) @private {
+	if (try abs = raw.to_absolute_path(allocator)) return abs;
+	return raw.copy(allocator);
+}
+
 fn int main(String[] args) {
-	InitialFile? initial = load_initial_file(mem, args);
-	if (catch err = initial) {
+	StartupTarget? target = load_startup_target(mem, args);
+	if (catch err = target) {
 		io::eprintfn("qbed: cannot open %s: %s", args[1], err);
 		return 1;
 	}
-	defer if (initial.text.ptr) initial.text.free(mem);
+	defer target.free(mem);
 
 	App app;
 	app.init(mem);
@@ -63,10 +78,16 @@ fn int main(String[] args) {
 	app.draw_context_menus();
 
 	FontId mono = load_editor_font(&app);
-	entity::Handle{Workspace} ws = create_workspace(&app, mono, initial.path, initial.text);
+	entity::Handle{Workspace} ws = create_workspace(
+		&app,
+		mono,
+		path: target.path,
+		text: target.text,
+		root_dir: target.root_dir
+	);
 	@pool() {
 		WindowOptions opts = {
-			.title = window_title(initial.path, tmem),
+			.title = window_title(target.path, tmem, target.root_dir),
 			.width = 1200,
 			.height = 800,
 			.min_width = 480,
@@ -74,8 +95,8 @@ fn int main(String[] args) {
 		};
 		if (catch app.open_window(opts, ws)) return 1;
 	};
-	entity::Handle{kit::Editor} ed = ws.get(&app)!!.editor;
-	app.set_focus(ed.index, ed.generation);
+	entity::Handle{kit::Editor} ed = ws.get(&app)!!.active_editor();
+	if (ed.generation) app.set_focus(ed.index, ed.generation);
 	app.run();
 	return 0;
 }
