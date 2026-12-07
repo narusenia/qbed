@@ -1,5 +1,5 @@
 module qbed_theme_test @test;
-import qbed, qbui, qbui::kit;
+import qbed, qbed::syntax, qbui, qbui::kit;
 
 fn void light_and_dark_themes_have_distinct_surfaces_and_an_accent() {
 	test::@check(!qbed::LIGHT_THEME.dark);
@@ -26,4 +26,19 @@ fn void editor_look_uses_the_theme_canvas_and_accent_caret() {
 	test::@check(popup.own_box);
 	test::eq(popup.box.bg, dark.popover);
 	test::eq(popup.selection, dark.hover);
+}
+
+fn void syntax_palettes_follow_light_and_dark_themes_with_distinct_colors() {
+	Theme dark = qbed::DARK_THEME;
+	Theme light = qbed::LIGHT_THEME;
+	syntax::SyntaxPalette dp = qbed::syntax_palette(&dark);
+	syntax::SyntaxPalette lp = qbed::syntax_palette(&light);
+	test::eq(dp.keyword, qbed::DARK_SYNTAX.keyword);
+	test::eq(lp.keyword, qbed::LIGHT_SYNTAX.keyword);
+	test::@check(dp.keyword != lp.keyword);
+	test::@check(dp.comment != dp.keyword);
+	test::@check(dp.string != dp.number);
+	test::eq(dp.color(PLAIN).a, (char)0);
+	test::eq(dp.color(KEYWORD), dp.keyword);
+	test::eq(lp.color(COMMENT), lp.comment);
 }

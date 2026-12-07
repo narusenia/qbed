@@ -1,6 +1,6 @@
-// qbed's quiet Zed-like light and dark themes, and the look of its code editor.
+// qbed's quiet Zed-like light and dark themes, syntax palettes, and the look of its code editor.
 module qbed;
-import qbui, qbui::kit, qbui::kit::headless;
+import qbed::syntax, qbui, qbui::kit, qbui::kit::headless;
 
 <* Code font size in logical pixels. *>
 const float EDITOR_FONT_SIZE = 13;
@@ -55,6 +55,53 @@ const Theme DARK_THEME = {
 	.font_size = { .sm = 11, .md = 13, .lg = 15 },
 	.dark = true,
 };
+
+<* Quiet Zed-inspired light syntax palette, paired with LIGHT_THEME. *>
+const syntax::SyntaxPalette LIGHT_SYNTAX = {
+	.comment = { 0x83, 0x89, 0x96, 255 },
+	.doc_comment = { 0x6a, 0x72, 0x80, 255 },
+	.keyword = { 0xa6, 0x26, 0xa4, 255 },
+	.type = { 0x98, 0x68, 0x01, 255 },
+	.function = { 0x2f, 0x6f, 0xb3, 255 },
+	.string = { 0x3b, 0x82, 0x45, 255 },
+	.escape = { 0x01, 0x84, 0xbc, 255 },
+	.number = { 0xb3, 0x62, 0x1d, 255 },
+	.constant = { 0xb0, 0x5b, 0x18, 255 },
+	.attribute = { 0x01, 0x84, 0xbc, 255 },
+	.property = { 0xc4, 0x3e, 0x42, 255 },
+	.module_name = { 0x35, 0x72, 0xb0, 255 },
+	.operator = { 0x57, 0x5e, 0x6b, 255 },
+	.punctuation = { 0x6d, 0x74, 0x82, 255 },
+	.heading = { 0x2f, 0x6f, 0xb3, 255 },
+	.emphasis = { 0xa6, 0x26, 0xa4, 255 },
+	.strong = { 0x98, 0x68, 0x01, 255 },
+	.link = { 0x01, 0x84, 0xbc, 255 },
+};
+
+<* Quiet Zed-inspired dark syntax palette, paired with DARK_THEME. *>
+const syntax::SyntaxPalette DARK_SYNTAX = {
+	.comment = { 0x6c, 0x73, 0x82, 255 },
+	.doc_comment = { 0x7f, 0x89, 0x9b, 255 },
+	.keyword = { 0xc6, 0x78, 0xdd, 255 },
+	.type = { 0xe5, 0xc0, 0x7b, 255 },
+	.function = { 0x61, 0xaf, 0xef, 255 },
+	.string = { 0x98, 0xc3, 0x79, 255 },
+	.escape = { 0x56, 0xb6, 0xc2, 255 },
+	.number = { 0xd1, 0x9a, 0x66, 255 },
+	.constant = { 0xcf, 0x8f, 0x5c, 255 },
+	.attribute = { 0x56, 0xb6, 0xc2, 255 },
+	.property = { 0xe0, 0x6c, 0x75, 255 },
+	.module_name = { 0x74, 0xad, 0xe8, 255 },
+	.operator = { 0x9b, 0xa3, 0xb2, 255 },
+	.punctuation = { 0x88, 0x90, 0xa0, 255 },
+	.heading = { 0x61, 0xaf, 0xef, 255 },
+	.emphasis = { 0xc6, 0x78, 0xdd, 255 },
+	.strong = { 0xe5, 0xc0, 0x7b, 255 },
+	.link = { 0x56, 0xb6, 0xc2, 255 },
+};
+
+<* The syntax color palette matching `t` (dark or light). *>
+fn syntax::SyntaxPalette syntax_palette(Theme* t) => t.dark ? DARK_SYNTAX : LIGHT_SYNTAX;
 
 <* The look of the code editor for theme `t`: quiet canvas background, comfortable line height and an accent caret. *>
 fn kit::TextLook editor_look(Theme* t) {
