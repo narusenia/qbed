@@ -1,6 +1,6 @@
 // Dock panel definitions, default JSON layout, config-folder persistence and panel visibility helpers.
 module qbed;
-import qbed::logging, qbui, qbui::kit, qbui::kit::headless, std::io::file, std::io::path, std::os::env;
+import qbed::logging, qbui, qbui::kit, qbui::kit::headless, std::io::file, std::io::path;
 
 <* Panel id for the workspace file tree in the dock. *>
 const String PANEL_FILES = "files";
@@ -28,13 +28,7 @@ const String DEFAULT_LAYOUT = `{"split": "row", "share": 0.22,
 		"second": {"tabs": ["problems", "output"], "shown": "problems", "hidden": ["problems", "output"]}}}`;
 
 <* Path to qbed's saved dock layout file inside the user's config folder, allocated in `allocator`. *>
-fn String? layout_file_path(Allocator allocator) {
-	@pool() {
-		path::Path base = env::get_config_dir(tmem)!;
-		path::Path full = base.tappend("qbed", "layout.json")!;
-		return ((String)full).copy(allocator);
-	};
-}
+fn String? layout_file_path(Allocator allocator) => settings_file_path(allocator, "layout.json");
 
 <*
  Read a saved dock layout file into `allocator`, returning an empty string when it does not exist or cannot be read.

@@ -74,12 +74,12 @@ fn int main(String[] args) {
 	App app;
 	app.init(mem);
 	defer app.free();
-	app.follow_system_theme(LIGHT_THEME, DARK_THEME);
 	app.draw_context_menus();
 
 	FontId mono = load_editor_font(&app);
 	entity::Handle{Workspace} ws;
 	@pool() {
+		String cfg_dir = config_dir_path(tmem) ?? "";
 		String saved_layout = read_layout_file(tmem);
 		ws = create_workspace(
 			&app,
@@ -87,8 +87,12 @@ fn int main(String[] args) {
 			path: target.path,
 			text: target.text,
 			root_dir: target.root_dir,
-			layout_json: saved_layout
+			layout_json: saved_layout,
+			config_dir: cfg_dir,
+			watch_settings: cfg_dir.len > 0
 		);
+		Workspace* w = ws.get(&app)!!;
+		app.follow_system_theme(w.settings.light_theme, w.settings.dark_theme);
 		WindowOptions opts = {
 			.title = window_title(target.path, tmem, target.root_dir),
 			.width = 1200,

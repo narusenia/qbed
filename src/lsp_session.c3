@@ -9,10 +9,24 @@ const Duration LSP_SYNC_DEBOUNCE = qbui::ms(150);
 <* Width of the editor's diagnostic marker column, in logical pixels. *>
 const float DIAGNOSTIC_GUTTER_WIDTH = 18;
 
+<* Maximum completion items passed to `kit::Editor.show_completions` while the popup has no scroll region. *>
+// shortcut: qbui gap kit::Editor completion popup has no max height, scroll region, or detail truncation, remove when qbui has it
+const sz MAX_VISIBLE_COMPLETIONS = 10;
+
+<* Maximum UTF-8 characters kept in a completion item's muted detail signature so wide signatures stay readable. *>
+const sz MAX_COMPLETION_DETAIL_CHARS = 38;
+
+<* Maximum lines kept in a hover popup before truncating with an ellipsis. *>
+const sz MAX_HOVER_LINES = 14;
+
+<* Maximum UTF-8 characters per line in a hover popup. *>
+const sz MAX_HOVER_LINE_CHARS = 84;
+
 <* Kind of asynchronous message delivered to `Workspace.update`. *>
 enum WorkspaceMsgKind {
 	LSP_FRAME, // one Content-Length framed payload (or empty on EOF) read by Handle.spawn
 	SYNC_LSP_DOCS, // debounced didChange flush for dirty C3 tabs
+	POLL_SETTINGS, // periodic settings-file change check while qbui lacks file watching
 }
 
 <* Message delivered to `Workspace.update` by LSP read tasks and debounce timers. *>
@@ -180,6 +194,12 @@ fn void Workspace.update(&self, Cx* cx, WorkspaceMsg msg) {
 			self.lsp.sync_timer = (TimerId)0;
 			lsp_flush_dirty_tabs(self, cx);
 			cx.skip_render();
+		case POLL_SETTINGS:
+			if (self.settings && self.settings.has_disk_changes()) {
+				self.reload_settings(cx, from_watcher: true);
+			} else {
+				cx.skip_render();
+			}
 	}
 }
 
@@ -658,21 +678,79 @@ fn Icon completion_kind_icon(int kind) {
 	}
 }
 
+<*
+ Normalize whitespace and truncate an LSP completion detail signature to `max_chars` UTF-8 characters in `allocator`.
+*>
+fn String format_completion_detail(Allocator allocator, String raw, sz max_chars = MAX_COMPLETION_DETAIL_CHARS) {
+	String trimmed = raw.trim();
+	if (!trimmed.len) return "";
+	DString out;
+	out.init(allocator);
+	bool prev_space = false;
+	sz chars = 0;
+	sz i = 0;
+	bool truncated = false;
+	while (i < trimmed.len) {
+		char c = trimmed[i];
+		if (c == '\r' || c == '\n' || c == '\t' || c == ' ') {
+			if (!prev_space && out.len() > 0) {
+				if (chars >= max_chars) {
+					truncated = true;
+					break;
+				}
+				out.append_char(' ');
+				chars++;
+				prev_space = true;
+			}
+			i++;
+			continue;
+		}
+		prev_space = false;
+		sz next = next_utf8_char_end(trimmed, i);
+		if (chars >= max_chars) {
+			truncated = true;
+			break;
+		}
+		out.append(trimmed[i:next - i]);
+		chars++;
+		i = next;
+	}
+	String view = out.str_view().trim_right(" ");
+	String result;
+	if (truncated) {
+		result = string::format(allocator, "%s…", view);
+	} else {
+		result = view.copy(allocator);
+	}
+	out.free();
+	return result;
+}
+
 fn void collect_matching_completions(
 	lsp::CompletionItem[] src,
 	String prefix,
 	String lower_prefix,
 	List{kit::Completion}* out
 ) @private {
-	for (int pass = 0; pass < 3 && out.len() < kit::COMPLETION_LIMIT; pass++) {
+	sz limit = math::min(kit::COMPLETION_LIMIT, MAX_VISIBLE_COMPLETIONS);
+	for (int pass = 0; pass < 3 && out.len() < limit; pass++) {
+		List{lsp::CompletionItem*} bucket;
+		bucket.tinit();
 		foreach (&ci : src) {
-			if (out.len() >= kit::COMPLETION_LIMIT) break;
-			if (!completion_matches_pass(ci.label, prefix, lower_prefix, pass)) continue;
+			if (completion_matches_pass(ci.label, prefix, lower_prefix, pass)) bucket.push(ci);
+		}
+		if (bucket.len() > 1) {
+			quicksort(bucket.array_view(), &compare_completion_items);
+		}
+		foreach (ci : bucket) {
+			if (out.len() >= limit) break;
+			String detail = format_completion_detail(tmem, ci.detail);
+			if (has_completion_entry(out, ci.label, detail)) continue;
 			String insert_text = ci.has_text_edit ? ci.text_edit_new_text : ci.insert_text;
 			out.push(
 				{
 					.label = ci.label,
-					.detail = first_line_view(ci.detail),
+					.detail = detail,
 					.insert = insert_text,
 					.icon = completion_kind_icon(ci.kind),
 				}
@@ -680,6 +758,19 @@ fn void collect_matching_completions(
 		}
 		if (!prefix.len) break;
 	}
+}
+
+fn int compare_completion_items(lsp::CompletionItem* a, lsp::CompletionItem* b) @private {
+	if (a.label.len != b.label.len) return a.label.len < b.label.len ? -1 : 1;
+	int cmp = a.label.compare_to_ignore_case(b.label);
+	return cmp != 0 ? cmp : a.label.compare_to(b.label);
+}
+
+fn bool has_completion_entry(List{kit::Completion}* list, String label, String detail) @private {
+	foreach (&item : *list) {
+		if (item.label == label && item.detail == detail) return true;
+	}
+	return false;
 }
 
 fn bool completion_matches_pass(String label, String prefix, String lower_prefix, int pass) @private {
@@ -724,18 +815,45 @@ fn String format_hover_plain(Allocator allocator, String markdown) @private {
 	DString out;
 	out.init(allocator);
 	sz pos = 0;
+	sz lines = 0;
+	bool prev_blank = false;
+	bool truncated = false;
 	while (pos < trimmed.len) {
 		sz nl = pos;
 		while (nl < trimmed.len && trimmed[nl] != '\n') nl++;
 		String line = trimmed[pos:nl - pos].trim_right("\r");
 		pos = nl < trimmed.len ? nl + 1 : trimmed.len;
 		if (line.trim().starts_with("```")) continue;
-		if (out.len()) out.append_char('\n');
-		out.append(line);
+		if (!line.trim().len) {
+			if (!out.len() || prev_blank) continue;
+			prev_blank = true;
+			out.append_char('\n');
+			continue;
+		}
+		if (lines >= MAX_HOVER_LINES) {
+			truncated = true;
+			break;
+		}
+		prev_blank = false;
+		if (out.len() && out.str_view()[^1] != '\n') out.append_char('\n');
+		append_clamped_line(&out, line, MAX_HOVER_LINE_CHARS);
+		lines++;
 	}
+	if (truncated) out.append("\n…");
 	String result = out.str_view().trim().copy(allocator);
 	out.free();
 	return result;
+}
+
+fn void append_clamped_line(DString* out, String line, sz max_chars) @private {
+	sz chars = 0;
+	sz i = 0;
+	while (i < line.len && chars < max_chars) {
+		i = next_utf8_char_end(line, i);
+		chars++;
+	}
+	out.append(line[:i]);
+	if (i < line.len) out.append("…");
 }
 
 fn void jump_tab_to_position(Workspace* self, Cx* cx, Tab* tab, lsp::Position pos) @private {
@@ -925,9 +1043,4 @@ fn Lucide diagnostic_icon(lsp::DiagnosticSeverity sev) @private {
 		case INFORMATION: return Lucide.INFO;
 		case HINT: return Lucide.INFO;
 	}
-}
-
-fn String first_line_view(String s) @private {
-	if (try nl = s.index_of_char('\n')) return s[:nl].trim();
-	return s.trim();
 }

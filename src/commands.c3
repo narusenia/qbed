@@ -6,34 +6,44 @@ import qbed::logging, qbui, std::collections::list, std::io::path, std::sort;
 const sz MAX_WORKSPACE_FILES = 10_000;
 
 <* Every user-invocable workspace command shared by the menu bar and the command palette. *>
-enum CommandId {
-	NEW_FILE,
-	OPEN_FILE,
-	OPEN_FOLDER,
-	QUICK_OPEN_FILE,
-	SAVE,
-	SAVE_AS,
-	CLOSE_TAB,
-	CLOSE_WINDOW,
-	UNDO,
-	REDO,
-	CUT,
-	COPY,
-	PASTE,
-	SELECT_ALL,
-	TRIGGER_COMPLETION,
-	GO_TO_DEFINITION,
-	SHOW_HOVER,
-	NEXT_DIAGNOSTIC,
-	COMMAND_PALETTE,
-	TOGGLE_SIDEBAR,
-	TOGGLE_PROBLEMS,
-	TOGGLE_OUTPUT,
-	RESET_LAYOUT,
-	TOGGLE_WRAP,
-	DARK_THEME,
-	LIGHT_THEME,
-	FOLLOW_SYSTEM_THEME,
+enum CommandId : (String key_name) {
+	NEW_FILE { "new_file" },
+	OPEN_FILE { "open_file" },
+	OPEN_FOLDER { "open_folder" },
+	QUICK_OPEN_FILE { "quick_open_file" },
+	SAVE { "save" },
+	SAVE_AS { "save_as" },
+	CLOSE_TAB { "close_tab" },
+	CLOSE_WINDOW { "close_window" },
+	UNDO { "undo" },
+	REDO { "redo" },
+	CUT { "cut" },
+	COPY { "copy" },
+	PASTE { "paste" },
+	SELECT_ALL { "select_all" },
+	FIND { "find" },
+	FIND_NEXT { "find_next" },
+	FIND_PREV { "find_prev" },
+	GO_TO_LINE { "go_to_line" },
+	TRIGGER_COMPLETION { "trigger_completion" },
+	GO_TO_DEFINITION { "go_to_definition" },
+	SHOW_HOVER { "show_hover" },
+	NEXT_DIAGNOSTIC { "next_diagnostic" },
+	COMMAND_PALETTE { "command_palette" },
+	NEXT_TAB { "next_tab" },
+	PREV_TAB { "prev_tab" },
+	TOGGLE_SIDEBAR { "toggle_sidebar" },
+	TOGGLE_PROBLEMS { "toggle_problems" },
+	TOGGLE_OUTPUT { "toggle_output" },
+	RESET_LAYOUT { "reset_layout" },
+	TOGGLE_WRAP { "toggle_wrap" },
+	DARK_THEME { "dark_theme" },
+	LIGHT_THEME { "light_theme" },
+	FOLLOW_SYSTEM_THEME { "follow_system_theme" },
+	OPEN_SETTINGS { "open_settings" },
+	OPEN_THEMES { "open_themes" },
+	OPEN_KEYMAP { "open_keymap" },
+	RELOAD_SETTINGS { "reload_settings" },
 }
 
 <* Top-level menu group a workspace command belongs to. *>
@@ -49,7 +59,7 @@ struct CommandSpec {
 	CommandGroup group;
 	String menu_label; // concise label shown in the menu bar
 	String palette_label; // prefixed label shown in the command palette
-	String keys; // qbui chord string, or empty when unbound
+	String keys; // default qbui chord string, or empty when unbound
 	bool needs_tab; // disabled when no editor tab is open
 	bool is_edit; // operates on text editing (Undo/Redo/Cut/Copy/Paste/Select All)
 	bool separator_before; // draws a menu separator line above this item
@@ -71,6 +81,10 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 	{ COPY, EDIT, "Copy", "Edit: Copy", "primary+c", true, true, false },
 	{ PASTE, EDIT, "Paste", "Edit: Paste", "primary+v", true, true, false },
 	{ SELECT_ALL, EDIT, "Select All", "Edit: Select All", "primary+a", true, true, false },
+	{ FIND, EDIT, "Find…", "Edit: Find…", "primary+f", true, false, true },
+	{ FIND_NEXT, EDIT, "Find Next", "Edit: Find Next", "primary+g", true, false, false },
+	{ FIND_PREV, EDIT, "Find Previous", "Edit: Find Previous", "primary+shift+g", true, false, false },
+	{ GO_TO_LINE, EDIT, "Go to Line…", "Edit: Go to Line…", "ctrl+g", true, false, false },
 	{ TRIGGER_COMPLETION, EDIT, "Trigger Completion", "Code: Trigger Completion", "ctrl+space", true, false, true },
 	{ GO_TO_DEFINITION, EDIT, "Go to Definition", "Code: Go to Definition", "f12", true, false, false },
 	{ SHOW_HOVER, EDIT, "Show Hover", "Code: Show Hover", "primary+k", true, false, false },
@@ -85,6 +99,8 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 		false,
 		false
 	},
+	{ NEXT_TAB, VIEW, "Next Tab", "View: Next Tab", "primary+shift+]", false, false, true },
+	{ PREV_TAB, VIEW, "Previous Tab", "View: Previous Tab", "primary+shift+[", false, false, false },
 	{ TOGGLE_SIDEBAR, VIEW, "Sidebar", "View: Toggle Sidebar", "primary+b", false, false, true },
 	{ TOGGLE_PROBLEMS, VIEW, "Problems", "View: Toggle Problems", "primary+j", false, false, false },
 	{ TOGGLE_OUTPUT, VIEW, "Output", "View: Toggle Output", "primary+shift+j", false, false, false },
@@ -93,6 +109,10 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 	{ DARK_THEME, VIEW, "Dark Theme", "View: Dark Theme", "", false, false, true },
 	{ LIGHT_THEME, VIEW, "Light Theme", "View: Light Theme", "", false, false, false },
 	{ FOLLOW_SYSTEM_THEME, VIEW, "Follow System Theme", "View: Follow System Theme", "", false, false, false },
+	{ OPEN_SETTINGS, VIEW, "Settings…", "Settings: Open Settings…", "primary+,", false, false, true },
+	{ OPEN_THEMES, VIEW, "Open Themes File", "Settings: Open Themes File", "", false, false, false },
+	{ OPEN_KEYMAP, VIEW, "Open Keymap File", "Settings: Open Keymap File", "", false, false, false },
+	{ RELOAD_SETTINGS, VIEW, "Reload Settings", "Settings: Reload Settings", "", false, false, false },
 };
 
 <* Return the icon shown for workspace command `id` in menus and the command palette, or the zero Icon when none. *>
@@ -111,11 +131,17 @@ fn Icon command_icon(CommandId id) {
 		case CUT: return qbui::icon(Lucide.SCISSORS);
 		case COPY: return qbui::icon(Lucide.COPY);
 		case PASTE: return qbui::icon(Lucide.CLIPBOARD);
+		case FIND: return qbui::icon(Lucide.SEARCH);
+		case FIND_NEXT: return qbui::icon(Lucide.CHEVRON_DOWN);
+		case FIND_PREV: return qbui::icon(Lucide.CHEVRON_UP);
+		case GO_TO_LINE: return qbui::icon(Lucide.HASH);
 		case TRIGGER_COMPLETION: return qbui::icon(Lucide.LIST);
 		case GO_TO_DEFINITION: return qbui::icon(Lucide.EXTERNAL_LINK);
 		case SHOW_HOVER: return qbui::icon(Lucide.INFO);
 		case NEXT_DIAGNOSTIC: return qbui::icon(Lucide.TRIANGLE_ALERT);
 		case COMMAND_PALETTE: return qbui::icon(Lucide.COMMAND);
+		case NEXT_TAB: return qbui::icon(Lucide.CHEVRON_RIGHT);
+		case PREV_TAB: return qbui::icon(Lucide.CHEVRON_LEFT);
 		case TOGGLE_SIDEBAR: return qbui::icon(Lucide.PANEL_LEFT);
 		case TOGGLE_PROBLEMS: return qbui::icon(Lucide.TRIANGLE_ALERT);
 		case TOGGLE_OUTPUT: return qbui::icon(Lucide.TERMINAL);
@@ -123,6 +149,10 @@ fn Icon command_icon(CommandId id) {
 		case DARK_THEME: return qbui::icon(Lucide.MOON);
 		case LIGHT_THEME: return qbui::icon(Lucide.SUN);
 		case FOLLOW_SYSTEM_THEME: return qbui::icon(Lucide.SETTINGS);
+		case OPEN_SETTINGS: return qbui::icon(Lucide.SETTINGS);
+		case OPEN_THEMES: return qbui::icon(Lucide.FILE_BRACES);
+		case OPEN_KEYMAP: return qbui::icon(Lucide.KEY);
+		case RELOAD_SETTINGS: return qbui::icon(Lucide.REFRESH_CW);
 		default: return { };
 	}
 }

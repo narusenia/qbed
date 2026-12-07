@@ -29,6 +29,8 @@ struct CaretPosition {
 <* Heap-owned per-tab syntax and LSP state passed to `kit::Editor` callbacks and `rope::Buffer.change_data`. *>
 struct TabSyntax {
 	entity::Handle{Workspace} workspace;
+	Settings* settings;
+	FindState* find;
 	syntax::SyntaxEngine* engine;
 	syntax::SyntaxTree tree;
 	rope::Buffer* buffer;
@@ -64,11 +66,28 @@ struct Workspace {
 	ulong next_tab_id;
 	FontId font; // monospace font used for newly opened editors
 	bool wrap; // line wrap setting shared by editors in this workspace
+	Settings* settings; // heap-allocated loaded themes and keymap so tab callbacks hold a stable pointer
+	FindState* find_state; // heap-allocated search query shared with editor highlight callbacks
 	syntax::SyntaxEngine* syntax; // heap-allocated so tab highlight callbacks hold a stable pointer
 	entity::Handle{kit::MenuBar} bar;
 	entity::Handle{kit::Dock} dock;
 	entity::Handle{kit::FileTree} tree;
 	entity::Handle{kit::CommandPalette} palette;
+	entity::Handle{kit::TextField} find_input;
+	entity::Handle{kit::TextField} goto_input;
+	bool find_open;
+	bool find_case_sensitive;
+	bool goto_open;
+	bool settings_open;
+	usz settings_tab;
+	Scroll settings_scroll;
+	Scroll settings_keymap_scroll;
+	bool tab_bar_hovered;
+	bool problems_hovered;
+	bool output_hovered;
+	bool watch_settings;
+	TimerId settings_timer;
+	ulong layout_focus_sig; // detects dock/inline-bar layout shifts so focused editors keep focus
 	PaletteMode palette_mode;
 	List{CommandId} palette_commands; // parallels items shown in COMMANDS mode
 	List{WorkspaceFile} palette_files; // parallels items shown in FILES mode
@@ -88,7 +107,8 @@ struct Workspace {
 <*
  Create a workspace entity in `app`. When `root_dir` is given, the file tree loads that folder; when `path` or `text`
  is given (or no folder is open), an initial tab is opened holding `text` from `path`. `layout_json` restores a
- previously saved dock layout, falling back to `DEFAULT_LAYOUT` when empty or invalid.
+ previously saved dock layout, falling back to `DEFAULT_LAYOUT` when empty or invalid. When `config_dir` is non-empty,
+ `themes.json` and `keymap.json` are loaded from it, and `watch_settings` polls them for external changes.
 *>
 fn entity::Handle{Workspace} create_workspace(
 	App* app,
@@ -97,20 +117,33 @@ fn entity::Handle{Workspace} create_workspace(
 	String text = "",
 	String root_dir = "",
 	bool enable_lsp = true,
-	String layout_json = ""
+	String layout_json = "",
+	String config_dir = "",
+	bool watch_settings = false
 ) {
 	kit::FileTree ft = kit::file_tree(root_dir);
 	if (path.len) ft.set_active(path);
+
+	kit::TextField find_tf = kit::text_field(placeholder: "Find in file…", width: 220);
+	find_tf.look_of = &inline_field_look;
+	kit::TextField goto_tf = kit::text_field(placeholder: "Line[:Column]", width: 160);
+	goto_tf.look_of = &inline_field_look;
+
+	kit::MenuBar menu = kit::menu_bar();
+	menu.skin = &workspace_menu_skin;
 
 	Workspace ws = {
 		.active = -1,
 		.next_tab_id = 1,
 		.font = font,
 		.wrap = true,
-		.bar = entity::create(app, kit::menu_bar()),
+		.bar = entity::create(app, menu),
 		.dock = entity::create(app, make_dock(layout_json)),
 		.tree = entity::create(app, ft),
 		.palette = entity::create(app, kit::command_palette(app)),
+		.find_input = entity::create(app, find_tf),
+		.goto_input = entity::create(app, goto_tf),
+		.watch_settings = watch_settings,
 		.follows_system_theme = true,
 	};
 	ws.tabs.init(mem);
@@ -118,8 +151,24 @@ fn entity::Handle{Workspace} create_workspace(
 	ws.palette_files.init(mem);
 	ws.output.init(mem);
 	ws.lsp.init(enable_lsp);
+	ws.settings = alloc::new(mem, Settings);
+	ws.settings.init(config_dir);
+	ws.find_state = alloc::new(mem, FindState);
+	*ws.find_state = { };
 	ws.syntax = alloc::new(mem, syntax::SyntaxEngine);
 	ws.syntax.init(mem);
+
+	if (config_dir.len) {
+		List{String} warnings;
+		warnings.init(mem);
+		defer {
+			free_warnings(&warnings);
+			warnings.free();
+		}
+		(void)ws.settings.reload(&warnings);
+		report_settings_warnings(&ws, &warnings);
+	}
+
 	if (root_dir.len) replace_string(&ws.root_dir, root_dir);
 	if (path.len || text.len || !root_dir.len) {
 		ws.tabs.push(make_tab(&ws, app, path, text));
@@ -129,10 +178,14 @@ fn entity::Handle{Workspace} create_workspace(
 	Workspace* w = h.get(app)!!;
 	w.handle = h;
 	foreach (&tab : w.tabs) tab.syntax.workspace = h;
+	if (watch_settings && config_dir.len) {
+		// shortcut: qbui gap No file-watching API in qbui, remove when qbui has it
+		w.settings_timer = h.send_every(app, SETTINGS_POLL_INTERVAL, (WorkspaceMsg) { .kind = POLL_SETTINGS });
+	}
 	return h;
 }
 
-<* Free the workspace's owned strings, syntax engine, LSP session, output log and tab list. *>
+<* Free the workspace's owned strings, settings, syntax engine, LSP session, output log and tab list. *>
 fn void Workspace.free(&self) {
 	self.lsp.free();
 	foreach (&tab : self.tabs) {
@@ -143,6 +196,14 @@ fn void Workspace.free(&self) {
 	if (self.syntax) {
 		self.syntax.free();
 		alloc::free(mem, self.syntax);
+	}
+	if (self.settings) {
+		self.settings.free();
+		alloc::free(mem, self.settings);
+	}
+	if (self.find_state) {
+		self.find_state.free();
+		alloc::free(mem, self.find_state);
 	}
 	self.palette_commands.free();
 	free_workspace_files(&self.palette_files);
@@ -326,6 +387,15 @@ fn void Workspace.select_tab(&self, Cx* cx, usz index) {
 	cx.focus(self.tabs[self.active].editor);
 }
 
+<* Cycle to the next (`delta > 0`) or previous (`delta < 0`) open tab, wrapping around. *>
+fn void Workspace.cycle_tab(&self, Cx* cx, sz delta) {
+	if (self.pending != NONE || self.tabs.len() <= 1) return;
+	sz count = self.tabs.len();
+	sz cur = self.active >= 0 ? self.active : 0;
+	sz next = ((cur + delta) % count + count) % count;
+	self.select_tab(cx, (usz)next);
+}
+
 <* Write the active tab's text to `path` and mark it saved; false on error or when no tab is open. *>
 fn bool Workspace.save_to(&self, Cx* cx, String path) {
 	if (self.active < 0) return false;
@@ -420,9 +490,19 @@ fn void Workspace.close_active_tab(&self, Cx* cx) {
 	self.request_close(cx);
 }
 
+<* Track pointer hover over the document tab strip so its scrollbar only appears while hovered. *>
+fn void Workspace.set_tab_bar_hovered(&self, Cx* cx, bool over) => self.tab_bar_hovered = over;
+
+<* Track pointer hover over the Problems panel so its scrollbar only appears while hovered. *>
+fn void Workspace.set_problems_hovered(&self, Cx* cx, bool over) => self.problems_hovered = over;
+
+<* Track pointer hover over the Output panel so its scrollbar only appears while hovered. *>
+fn void Workspace.set_output_hovered(&self, Cx* cx, bool over) => self.output_hovered = over;
+
 <* Close the window, or ask first if any open tab has unsaved changes. *>
 fn void Workspace.request_close(&self, Cx* cx) {
 	if (self.palette_open(cx)) close_palette(self, cx);
+	self.settings_open = false;
 	sz dirty = first_modified_tab(self, cx);
 	if (dirty >= 0) {
 		self.active = dirty;
@@ -483,12 +563,20 @@ fn void Workspace.cancel_pending(&self, Cx* cx) {
 	if (self.active >= 0) cx.focus(self.tabs[self.active].editor);
 }
 
-<* Forward an editor editing action from a menu item to the active code editor. *>
+<* Forward an editor editing action from a menu item to the active text field or code editor. *>
 fn void Workspace.edit(&self, Cx* cx, kit::EditorAction action) {
 	if (self.pending != NONE) return;
-	// On macOS, native OS Edit menus take their chords before the focused TextField, so forward them to the palette.
+	// On macOS, native OS Edit menus take their chords before the focused TextField, so forward them there.
 	if (self.palette_open(cx)) {
-		forward_edit_to_palette_input(self, cx, action);
+		forward_edit_to_text_field(self.palette.get(cx)!!.input, cx, action);
+		return;
+	}
+	if (self.find_open && is_text_field_focused(cx, self.find_input)) {
+		forward_edit_to_text_field(self.find_input, cx, action);
+		return;
+	}
+	if (self.goto_open && is_text_field_focused(cx, self.goto_input)) {
+		forward_edit_to_text_field(self.goto_input, cx, action);
 		return;
 	}
 	if (self.active < 0) return;
@@ -529,7 +617,7 @@ fn void Workspace.reset_layout(&self, Cx* cx) {
 	if (self.pending != NONE) return;
 	self.dock.@change(cx ; kit::Dock* d) {
 		d.load(DEFAULT_LAYOUT)!!;
-		d.pinned_width = { };
+		d.pinned_size = { };
 	};
 }
 
@@ -583,7 +671,7 @@ fn void Workspace.open_command_palette(&self, Cx* cx) {
 			self.palette_commands.push(spec.id);
 			items[i] = {
 				.label = spec.palette_label,
-				.shortcut = spec.keys,
+				.shortcut = self.settings.command_keys(spec.id),
 				.disabled = spec.needs_tab && !has_tab,
 				.icon = command_icon(spec.id),
 			};
@@ -669,11 +757,17 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case COPY: self.edit(cx, kit::EditorAction.COPY);
 		case PASTE: self.edit(cx, kit::EditorAction.PASTE);
 		case SELECT_ALL: self.edit(cx, kit::EditorAction.SELECT_ALL);
+		case FIND: self.open_find(cx);
+		case FIND_NEXT: self.find_next(cx);
+		case FIND_PREV: self.find_prev(cx);
+		case GO_TO_LINE: self.open_go_to_line(cx);
 		case TRIGGER_COMPLETION: self.trigger_completion(cx);
 		case GO_TO_DEFINITION: self.go_to_definition(cx);
 		case SHOW_HOVER: self.show_hover(cx);
 		case NEXT_DIAGNOSTIC: self.next_diagnostic(cx);
 		case COMMAND_PALETTE: self.open_command_palette(cx);
+		case NEXT_TAB: self.cycle_tab(cx, 1);
+		case PREV_TAB: self.cycle_tab(cx, -1);
 		case TOGGLE_SIDEBAR: self.toggle_sidebar(cx);
 		case TOGGLE_PROBLEMS: self.toggle_problems(cx);
 		case TOGGLE_OUTPUT: self.toggle_output(cx);
@@ -682,6 +776,10 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case DARK_THEME: self.use_dark_theme(cx);
 		case LIGHT_THEME: self.use_light_theme(cx);
 		case FOLLOW_SYSTEM_THEME: self.follow_system_theme(cx);
+		case OPEN_SETTINGS: self.open_settings(cx);
+		case OPEN_THEMES: self.open_settings_file(cx, THEMES_FILE_NAME);
+		case OPEN_KEYMAP: self.open_settings_file(cx, KEYMAP_FILE_NAME);
+		case RELOAD_SETTINGS: self.reload_settings(cx, from_watcher: false);
 	}
 }
 
@@ -695,28 +793,101 @@ fn void Workspace.toggle_wrap(&self, Cx* cx) {
 	}
 }
 
-<* Switch to qbed's dark theme. *>
+<* Switch to qbed's dark theme (loaded from `themes.json` or the built-in default). *>
 fn void Workspace.use_dark_theme(&self, Cx* cx) {
 	self.follows_system_theme = false;
-	cx.app.set_theme(DARK_THEME);
+	cx.app.set_theme(self.settings.dark_theme);
 }
 
-<* Switch to qbed's light theme. *>
+<* Switch to qbed's light theme (loaded from `themes.json` or the built-in default). *>
 fn void Workspace.use_light_theme(&self, Cx* cx) {
 	self.follows_system_theme = false;
-	cx.app.set_theme(LIGHT_THEME);
+	cx.app.set_theme(self.settings.light_theme);
 }
 
 <* Toggle between qbed's dark and light themes. *>
 fn void Workspace.toggle_theme(&self, Cx* cx) {
 	self.follows_system_theme = false;
-	cx.app.set_theme(cx.theme().dark ? LIGHT_THEME : DARK_THEME);
+	cx.app.set_theme(cx.theme().dark ? self.settings.light_theme : self.settings.dark_theme);
 }
 
 <* Follow the operating system's light or dark appearance with qbed's themes. *>
 fn void Workspace.follow_system_theme(&self, Cx* cx) {
 	self.follows_system_theme = true;
-	cx.app.follow_system_theme(LIGHT_THEME, DARK_THEME);
+	cx.app.follow_system_theme(self.settings.light_theme, self.settings.dark_theme);
+}
+
+<*
+ Reload `themes.json` and `keymap.json` from disk, applying updated themes, syntax palettes and keymaps live across the
+ workspace and reporting any errors without crashing.
+*>
+fn void Workspace.reload_settings(&self, Cx* cx, bool from_watcher = false) {
+	if (!self.settings) return;
+	List{String} warnings;
+	warnings.init(mem);
+	defer {
+		free_warnings(&warnings);
+		warnings.free();
+	}
+
+	bool ok = self.settings.reload(&warnings);
+	apply_loaded_themes(self, cx);
+	foreach (&tab : self.tabs) {
+		tab.editor.@change(cx ; kit::Editor* ed) {
+			self.settings.apply_to_editor(ed);
+		};
+	}
+	if (!ok) {
+		report_settings_warnings(self, &warnings);
+		return;
+	}
+	self.set_status(from_watcher ? "Reloaded settings" : "Settings reloaded");
+	logging::info("reloaded settings from %s", self.settings.config_dir);
+	self.append_output("reloaded settings");
+}
+
+<* Open `file_name` (`themes.json` or `keymap.json`) inside the config folder, creating it with defaults if missing. *>
+fn void Workspace.open_settings_file(&self, Cx* cx, String file_name) {
+	if (self.pending != NONE) return;
+	@pool() {
+		String dir = self.settings.config_dir;
+		if (!dir.len) {
+			String? default_dir = config_dir_path(tmem);
+			if (catch err = default_dir) {
+				self.set_status(string::tformat("Cannot locate config folder: %s", err), is_error: true);
+				return;
+			}
+			dir = default_dir;
+		}
+		String defaults = file_name == THEMES_FILE_NAME ? format_default_themes_json(tmem, self.settings.theme_preset)
+			: format_default_keymap_json(tmem);
+		String? target = ensure_settings_file(tmem, dir, file_name, defaults);
+		if (catch err = target) {
+			logging::error("cannot create %s: %s", file_name, err);
+			self.set_status(string::tformat("Cannot create %s: %s", file_name, err), is_error: true);
+			return;
+		}
+		(void)self.open_file(cx, target);
+	};
+}
+
+<* Handle configured editor-pane command chords (such as Go to Definition and Next Diagnostic). *>
+fn void Workspace.editor_pane_key(&self, Cx* cx, KeyEvent event) {
+	if (self.pending != NONE || self.palette_open(cx) || !event.down) {
+		cx.propagate();
+		cx.skip_render();
+		return;
+	}
+	if (matches_command_chord(self.settings, GO_TO_DEFINITION, event)) {
+		self.go_to_definition(cx);
+		return;
+	}
+	if (matches_command_chord(self.settings, NEXT_DIAGNOSTIC, event)) {
+		self.next_diagnostic(cx);
+		return;
+	}
+	cx.propagate();
+	cx.skip_render();
 }
 
 <* React to user edits in the active editor: clear transient status and notify the LSP session. *>
@@ -728,42 +899,64 @@ fn void Workspace.editor_changed(&self, Cx* cx) {
 	if (!had_status) cx.skip_render();
 }
 
-<* Open the editor context menu at the pointer. *>
+<* Open the editor context menu at the pointer, showing configured shortcuts from the active keymap. *>
 fn void Workspace.context_menu(&self, Cx* cx) {
 	if (self.pending != NONE || self.active < 0) return;
 	Tab* active = self.active_tab();
+	Settings* s = self.settings;
 	if (active && is_lsp_tab(active)) {
 		cx.show_menu(
 			{
 				{
 					.label = "Go to Definition",
+					.keys = s.command_keys(GO_TO_DEFINITION),
 					.on = cx.on_click(&Workspace.go_to_definition),
 					.icon = qbui::icon(Lucide.EXTERNAL_LINK),
 				},
-				{ .label = "Show Hover", .on = cx.on_click(&Workspace.show_hover), .icon = qbui::icon(Lucide.INFO) },
+				{
+					.label = "Show Hover",
+					.keys = s.command_keys(SHOW_HOVER),
+					.on = cx.on_click(&Workspace.show_hover),
+					.icon = qbui::icon(Lucide.INFO),
+				},
 				{
 					.label = "Trigger Completion",
+					.keys = s.command_keys(TRIGGER_COMPLETION),
 					.on = cx.on_click(&Workspace.trigger_completion),
 					.icon = qbui::icon(Lucide.LIST),
 				},
 				{ },
 				{
+					.label = "Find…",
+					.keys = s.command_keys(FIND),
+					.on = cx.on_click(&Workspace.open_find),
+					.icon = qbui::icon(Lucide.SEARCH),
+				},
+				{ },
+				{
 					.label = "Cut",
+					.keys = s.command_keys(CUT),
 					.on = cx.on_click(&Workspace.edit, kit::EditorAction.CUT),
 					.icon = qbui::icon(Lucide.SCISSORS),
 				},
 				{
 					.label = "Copy",
+					.keys = s.command_keys(COPY),
 					.on = cx.on_click(&Workspace.edit, kit::EditorAction.COPY),
 					.icon = qbui::icon(Lucide.COPY),
 				},
 				{
 					.label = "Paste",
+					.keys = s.command_keys(PASTE),
 					.on = cx.on_click(&Workspace.edit, kit::EditorAction.PASTE),
 					.icon = qbui::icon(Lucide.CLIPBOARD),
 				},
 				{ },
-				{ .label = "Select All", .on = cx.on_click(&Workspace.edit, kit::EditorAction.SELECT_ALL) },
+				{
+					.label = "Select All",
+					.keys = s.command_keys(SELECT_ALL),
+					.on = cx.on_click(&Workspace.edit, kit::EditorAction.SELECT_ALL),
+				},
 			}
 		);
 		return;
@@ -771,22 +964,36 @@ fn void Workspace.context_menu(&self, Cx* cx) {
 	cx.show_menu(
 		{
 			{
+				.label = "Find…",
+				.keys = s.command_keys(FIND),
+				.on = cx.on_click(&Workspace.open_find),
+				.icon = qbui::icon(Lucide.SEARCH),
+			},
+			{ },
+			{
 				.label = "Cut",
+				.keys = s.command_keys(CUT),
 				.on = cx.on_click(&Workspace.edit, kit::EditorAction.CUT),
 				.icon = qbui::icon(Lucide.SCISSORS),
 			},
 			{
 				.label = "Copy",
+				.keys = s.command_keys(COPY),
 				.on = cx.on_click(&Workspace.edit, kit::EditorAction.COPY),
 				.icon = qbui::icon(Lucide.COPY),
 			},
 			{
 				.label = "Paste",
+				.keys = s.command_keys(PASTE),
 				.on = cx.on_click(&Workspace.edit, kit::EditorAction.PASTE),
 				.icon = qbui::icon(Lucide.CLIPBOARD),
 			},
 			{ },
-			{ .label = "Select All", .on = cx.on_click(&Workspace.edit, kit::EditorAction.SELECT_ALL) },
+			{
+				.label = "Select All",
+				.keys = s.command_keys(SELECT_ALL),
+				.on = cx.on_click(&Workspace.edit, kit::EditorAction.SELECT_ALL),
+			},
 		}
 	);
 }
@@ -826,11 +1033,18 @@ fn void Workspace.render(&self, Cx* cx) {
 	cx.guard_close(any_modified ? cx.on_click(&Workspace.ask_close) : (On) { });
 
 	kit::Dock* dock = self.dock.get(cx)!!;
+	ulong focus_sig = workspace_layout_focus_sig(self, dock);
+	if (self.layout_focus_sig && self.layout_focus_sig != focus_sig && cx.app.window.focus_generation) {
+		// shortcut: qbui gap Focused element loses focus when Dock or sibling layout changes, remove when qbui has it
+		cx.app.window.focus_key = 0;
+	}
+	self.layout_focus_sig = focus_sig;
 	bool pal_open = self.palette_open(cx);
 	set_menus(self, cx, t, dock, active != null, pal_open);
 	kit::on_change(cx, self.tree, cx.on_click(&Workspace.open_tree_selection));
 	kit::on_change(cx, self.palette, cx.on_click(&Workspace.palette_confirmed));
 	kit::on_palette_dismiss(cx, self.palette, cx.on_click(&Workspace.palette_dismissed));
+	kit::on_change(cx, self.find_input, cx.on_click(&Workspace.find_query_changed));
 	if (active) {
 		kit::on_change(cx, active.editor, cx.on_click(&Workspace.editor_changed));
 		kit::on_completion_asked(cx, active.editor, cx.on_click(&Workspace.completion_asked));
@@ -857,16 +1071,18 @@ fn void Workspace.render(&self, Cx* cx) {
 		};
 		render_status_bar(self, cx, dock, active, active_ed, t, active_modified);
 		cx.view(self.palette);
+		if (self.settings_open) render_settings_modal(self, cx, t);
 		if (self.pending != NONE) render_unsaved_dialog(self, cx, t, modified_count);
 	};
 }
 
 fn Tab make_tab(Workspace* self, App* app, String path, String text) @private {
-	kit::Editor code = kit::editor(text, self.font, EDITOR_FONT_SIZE);
+	kit::Editor code = kit::editor(text, self.font, 0);
 	code.look_of = &editor_look;
 	code.completion_look_of = &completion_look;
 	code.complete_words = true;
 	code.wrap = self.wrap;
+	if (self.settings) self.settings.apply_to_editor(&code);
 
 	entity::Handle{kit::Editor} editor_handle = entity::create(app, code);
 	kit::Editor* ed = editor_handle.get(app)!!;
@@ -874,7 +1090,13 @@ fn Tab make_tab(Workspace* self, App* app, String path, String text) @private {
 	TabSyntax* state = alloc::new(
 		mem,
 		TabSyntax,
-		{ .workspace = self.handle, .engine = self.syntax, .buffer = &ed.buffer }
+		{
+			.workspace = self.handle,
+			.settings = self.settings,
+			.find = self.find_state,
+			.engine = self.syntax,
+			.buffer = &ed.buffer,
+		}
 	);
 	state.tree.init(mem, syntax::language_for_path(path));
 	state.tree.parse(self.syntax, text);
@@ -986,6 +1208,9 @@ fn bool save_tab_to(Workspace* self, Cx* cx, sz index, String path) @private {
 	@pool() {
 		self.append_output(string::tformat("saved %s", tab.path));
 	};
+	if (is_active_settings_file(self, tab.path)) {
+		self.reload_settings(cx, from_watcher: false);
+	}
 	return true;
 }
 
@@ -1090,7 +1315,12 @@ fn void restore_editor_focus(Workspace* self, Cx* cx) @private {
 	if (self.active >= 0) cx.focus(self.tabs[self.active].editor);
 }
 
-fn void forward_edit_to_palette_input(Workspace* self, Cx* cx, kit::EditorAction action) @private {
+fn bool is_text_field_focused(Cx* cx, entity::Handle{kit::TextField} field) @private {
+	return cx.app.window.focus_generation != 0 && cx.app.window.focus_index == field.index
+		&& cx.app.window.focus_generation == field.generation;
+}
+
+fn void forward_edit_to_text_field(entity::Handle{kit::TextField} input, Cx* cx, kit::EditorAction action) @private {
 	kit::TextAction text_action;
 	switch (action) {
 		case UNDO: text_action = UNDO;
@@ -1101,10 +1331,72 @@ fn void forward_edit_to_palette_input(Workspace* self, Cx* cx, kit::EditorAction
 		case SELECT_ALL: text_action = SELECT_ALL;
 		default: return;
 	}
-	entity::Handle{kit::TextField} input = self.palette.get(cx)!!.input;
 	input.@change(cx ; kit::TextField* tf) {
 		tf.act(cx, text_action);
 	};
+}
+
+fn void apply_loaded_themes(Workspace* self, Cx* cx) @private {
+	bool was_dark = cx.theme().dark;
+	if (self.follows_system_theme) {
+		if (!cx.app.platform) {
+			cx.app.set_theme(was_dark ? self.settings.dark_theme : self.settings.light_theme, qbui::ms(0));
+		}
+		cx.app.follow_system_theme(self.settings.light_theme, self.settings.dark_theme);
+	} else {
+		cx.app.set_theme(was_dark ? self.settings.dark_theme : self.settings.light_theme, qbui::ms(0));
+	}
+}
+
+fn void report_settings_warnings(Workspace* self, List{String}* warnings) @private {
+	if (!warnings.len()) return;
+	foreach (w : *warnings) {
+		logging::warn("%s", w);
+		self.append_output(w);
+	}
+	if (warnings.len() == 1) {
+		self.set_status((*warnings)[0], is_error: true);
+	} else {
+		@pool() {
+			self.set_status(
+				string::tformat("%s (+%d more in Output)", (*warnings)[0], warnings.len() - 1),
+				is_error: true
+			);
+		};
+	}
+}
+
+fn bool is_active_settings_file(Workspace* self, String saved_path) @private {
+	if (!self.settings || !self.settings.config_dir.len || !saved_path.len) return false;
+	@pool() {
+		String saved_key = canonical_file_key(tmem, saved_path);
+		if (try tp = settings_file_path(tmem, THEMES_FILE_NAME, self.settings.config_dir)) {
+			if (canonical_file_key(tmem, tp) == saved_key) return true;
+		}
+		if (try kp = settings_file_path(tmem, KEYMAP_FILE_NAME, self.settings.config_dir)) {
+			if (canonical_file_key(tmem, kp) == saved_key) return true;
+		}
+	};
+	return false;
+}
+
+fn bool matches_command_chord(Settings* settings, CommandId id, KeyEvent event) @private {
+	if (!settings) return false;
+	String keys = settings.command_keys(id);
+	if (!keys.len) return false;
+	if (try c = qbui::chord(keys)) return c.matches(event);
+	return false;
+}
+
+fn ulong workspace_layout_focus_sig(Workspace* self, kit::Dock* dock) @private {
+	ulong sig = 1;
+	foreach (i, p : dock.panels) {
+		sig = (sig * 31) ^ (ulong)(p.hidden ? 1 : 2) ^ ((ulong)(p.group + 1) << 4) ^ ((ulong)(i + 1) << 12);
+	}
+	sig = (sig * 31) ^ (ulong)(dock.root + 1);
+	if (self.find_open) sig ^= 0x100000;
+	if (self.goto_open) sig ^= 0x200000;
+	return sig;
 }
 
 fn void set_menus(Workspace* self, Cx* cx, Theme* t, kit::Dock* dock, bool has_tab, bool pal_open) @private {
@@ -1166,7 +1458,7 @@ fn MenuItem[] build_menu_group(
 		out.push(
 			{
 				.label = spec.menu_label,
-				.keys = spec.keys,
+				.keys = self.settings.command_keys(spec.id),
 				.on = on,
 				.disabled = disabled,
 				.checked = checked,
@@ -1188,12 +1480,12 @@ fn void render_editor_pane(Workspace* self, Cx* cx, Theme* t, Tab* active) @priv
 	cx.@div({ .flex = COLUMN, .grow = 1, .bg = t.background }) {
 		render_tab_bar(self, cx, t);
 		cx.box({ .h = 1, .bg = t.border });
+		render_inline_editor_bar(self, cx, t, active);
 		if (active) {
 			cx.@div(
 				{ .flex = COLUMN, .grow = 1 },
 				cx.on_right_click(&Workspace.context_menu),
-				cx.on_key("f12", &Workspace.go_to_definition),
-				cx.on_key("f8", &Workspace.next_diagnostic)
+				cx.on_key_down(&Workspace.editor_pane_key)
 			) {
 				cx.view(active.editor);
 			};
@@ -1204,42 +1496,118 @@ fn void render_editor_pane(Workspace* self, Cx* cx, Theme* t, Tab* active) @priv
 }
 
 fn void render_tab_bar(Workspace* self, Cx* cx, Theme* t) @private {
-	kit::TabItem[] items = mem::temp_array(kit::TabItem, self.tabs.len());
-	foreach (i, &tab : self.tabs) {
-		String label = file_name(tab.path);
-		items[i] = {
-			.id = tab.id,
-			.label = label,
-			.detail = tab_parent_hint(self, i),
-			.modified = tab.editor.get(cx)!!.modified(),
-			.icon = kit::file_icon(label),
+	// shortcut: qbui gap Scroll bars cannot auto-hide while resting or be hidden, remove when qbui has it
+	bool show_bar = self.tab_bar_hovered || self.tab_scroll.hover != 0;
+	Color bar_color = show_bar ? t.muted.alpha(96) : t.surface.alpha(1);
+	cx.@div(
+		{ .flex = ROW, .align = CENTER, .h = TAB_BAR_HEIGHT, .bg = t.surface },
+		cx.on_hover(&Workspace.set_tab_bar_hovered)
+	) {
+		cx.@div(
+			{
+				.flex = ROW,
+				.grow = 1,
+				.h = TAB_BAR_HEIGHT,
+				.scroll = &self.tab_scroll,
+				.scroll_bar = { .width = 2, .color = bar_color },
+			}
+		) {
+			foreach (usz i, &tab : self.tabs) {
+				bool on = (sz)i == self.active;
+				String label = file_name(tab.path);
+				String detail = tab_parent_hint(self, (sz)i);
+				bool modified = tab.editor.get(cx)!!.modified();
+				Icon icon = kit::file_icon(label);
+				Style tab_style = {
+					.flex = COLUMN,
+					.h = TAB_BAR_HEIGHT,
+					.bg = on ? t.background : t.surface,
+					.hover = { .bg = on ? t.background : t.hover },
+					.focused = { .border_color = t.focus },
+					.cursor = POINTER,
+					.key = tab.id,
+				};
+				headless::@tab(
+					cx,
+					tab_style,
+					i,
+					(usz)self.tabs.len(),
+					self.active >= 0 ? (usz)self.active : 0,
+					&Workspace.select_tab ; bool shown
+				) {
+					cx.box({ .h = 2, .bg = on ? t.primary : { } });
+					cx.@div(
+						{
+							.flex = ROW,
+							.align = CENTER,
+							.grow = 1,
+							.pl = t.space * 2.5f,
+							.pr = t.space * 1.5f,
+							.gap = t.space * 1.5f,
+						},
+						cx.on_middle_click(&Workspace.request_close_tab, i)
+					) {
+						if (!icon.is_empty()) cx.icon(
+							icon,
+							{ .w = t.font_size.sm + 2, .color = on ? t.text : t.muted }
+						);
+						if (modified) cx.box({ .w = 6, .h = 6, .rounded = 3, .bg = t.primary });
+						cx.text(
+							label,
+							{ .color = on ? t.text : t.muted, .font_size = t.font_size.sm + 1, .nowrap = true }
+						);
+						if (detail.len) cx.text(
+							detail,
+							{ .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
+						);
+						cx.@div(
+							{
+								.w = 18,
+								.h = 18,
+								.align = CENTER,
+								.justify = CENTER,
+								.rounded = t.radius.sm,
+								.hover = { .bg = t.hover },
+								.cursor = POINTER,
+							},
+							cx.on_click(&Workspace.request_close_tab, i)
+						) {
+							cx.icon(Lucide.X, { .w = 10, .color = t.muted });
+						};
+					};
+				};
+				cx.box({ .w = 1, .h = TAB_BAR_HEIGHT, .bg = t.border });
+			}
 		};
-	}
-
-	cx.@div({ .flex = ROW, .align = CENTER, .h = TAB_BAR_HEIGHT, .bg = t.surface }) {
-		kit::@tab_strip(
-			cx,
-			items,
-			self.active,
-			&self.tab_scroll,
-			&Workspace.select_tab,
-			&Workspace.request_close_tab,
-			on_add: cx.on_click(&Workspace.new_file),
-			height: TAB_BAR_HEIGHT
-		);
+		cx.@div(
+			{
+				.w = 24,
+				.h = 24,
+				.mx = t.space,
+				.align = CENTER,
+				.justify = CENTER,
+				.rounded = t.radius.sm,
+				.hover = { .bg = t.hover },
+				.cursor = POINTER,
+			},
+			cx.on_click(&Workspace.new_file)
+		) {
+			cx.icon(Lucide.PLUS, { .w = 13, .color = t.muted });
+		};
 	};
 }
 
 fn void render_problems_panel(Workspace* self, Cx* cx, Theme* t) @private {
+	bool show_bar = self.problems_hovered || self.problems_scroll.hover != 0;
 	Style scroll_style = {
 		.flex = COLUMN,
 		.grow = 1,
 		.bg = t.background,
 		.py = t.space,
 		.scroll = &self.problems_scroll,
-		.scroll_bar = { .width = 6, .color = t.muted.alpha(72) },
+		.scroll_bar = { .width = 5, .color = show_bar ? t.muted.alpha(72) : t.background.alpha(1) },
 	};
-	cx.@div(scroll_style) {
+	cx.@div(scroll_style, cx.on_hover(&Workspace.set_problems_hovered)) {
 		sz shown = 0;
 		foreach (&tab : self.tabs) {
 			if (!tab.syntax || !tab.syntax.diagnostics.len()) continue;
@@ -1307,6 +1675,7 @@ fn bool is_open_in_tabs(Workspace* self, String fs_path) @private {
 }
 
 fn void render_output_panel(Workspace* self, Cx* cx, Theme* t) @private {
+	bool show_bar = self.output_hovered || self.output_scroll.hover != 0;
 	Style scroll_style = {
 		.flex = COLUMN,
 		.grow = 1,
@@ -1314,9 +1683,9 @@ fn void render_output_panel(Workspace* self, Cx* cx, Theme* t) @private {
 		.px = t.space * 3,
 		.py = t.space * 2,
 		.scroll = &self.output_scroll,
-		.scroll_bar = { .width = 6, .color = t.muted.alpha(72) },
+		.scroll_bar = { .width = 5, .color = show_bar ? t.muted.alpha(72) : t.background.alpha(1) },
 	};
-	cx.@div(scroll_style) {
+	cx.@div(scroll_style, cx.on_hover(&Workspace.set_output_hovered)) {
 		if (!self.output.len()) {
 			cx.text("No output yet.", { .color = t.muted, .font_size = t.font_size.sm });
 		} else {
@@ -1476,22 +1845,26 @@ fn void render_status_bar(
 			}
 			if (e) {
 				CaretPosition pos = caret_position(e);
-				if (e.selections.len() > 1) {
-					cx.textf(
-						"Ln %d, Col %d (%d carets)",
-						pos.line,
-						pos.column,
-						e.selections.len(),
-						style: { .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
-					);
-				} else {
-					cx.textf(
-						"Ln %d, Col %d",
-						pos.line,
-						pos.column,
-						style: { .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
-					);
-				}
+				kit::@tooltip(cx, "Go to Line") {
+					cx.@div(pill, cx.on_click(&Workspace.open_go_to_line)) {
+						if (e.selections.len() > 1) {
+							cx.textf(
+								"Ln %d, Col %d (%d carets)",
+								pos.line,
+								pos.column,
+								e.selections.len(),
+								style: { .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
+							);
+						} else {
+							cx.textf(
+								"Ln %d, Col %d",
+								pos.line,
+								pos.column,
+								style: { .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
+							);
+						}
+					};
+				};
 			}
 			if (active && e) {
 				cx.text(
@@ -1528,6 +1901,25 @@ fn void render_status_bar(
 					qbui::icon(Lucide.TERMINAL),
 					"Toggle Output"
 				);
+				Style settings_btn = {
+					.w = 24,
+					.h = 22,
+					.align = CENTER,
+					.justify = CENTER,
+					.rounded = t.radius.sm,
+					.bg = self.settings_open ? t.selection : { },
+					.color = self.settings_open ? t.text : t.muted,
+					.border = 1,
+					.border_color = { },
+					.hover = { .bg = self.settings_open ? t.selection : t.hover },
+					.focused = { .border_color = t.focus },
+					.cursor = POINTER,
+				};
+				kit::@tooltip(cx, "Settings") {
+					headless::@button(cx, settings_btn, cx.on_click(&Workspace.open_settings)) {
+						cx.icon(Lucide.SETTINGS, { .w = 13 });
+					};
+				};
 			};
 		};
 	};
@@ -1573,8 +1965,9 @@ fn void workspace_editor_highlight(void* data, Theme* theme, sz row, String line
 				state.tree.reparse(state.engine, state.buffer.text.to_string(tmem));
 			};
 		}
-		syntax::SyntaxPalette palette = syntax_palette(theme);
+		syntax::SyntaxPalette palette = state.settings ? state.settings.syntax_palette(theme) : syntax_palette(theme);
 		state.tree.highlight_line(state.engine, &state.buffer.text, row, &palette, runs);
 	}
+	overlay_find_runs(state.find, theme, line, runs);
 	overlay_diagnostic_runs(&state.diagnostics, theme, row, line, runs);
 }
