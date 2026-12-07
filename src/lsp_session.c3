@@ -190,7 +190,7 @@ fn void Workspace.update(&self, Cx* cx, WorkspaceMsg msg) {
 	}
 }
 
-<* Trigger completion in the active editor (delegating to `kit::on_completion_asked` for C3 files). *>
+<* Trigger completion in the active editor (delegating to `editor.on_completion_asked` for C3 files). *>
 fn void Workspace.trigger_completion(&self, Cx* cx) {
 	if (self.pending != NONE || self.palette_open(cx)) return;
 	Tab* tab = self.active_tab();
@@ -201,7 +201,7 @@ fn void Workspace.trigger_completion(&self, Cx* cx) {
 }
 
 <*
- Answer `kit::on_completion_asked` from a tab's editor by querying `ccu-lsp` (or falling back to word completion).
+ Answer `editor.on_completion_asked` from a tab's editor by querying `ccu-lsp` (or falling back to word completion).
 *>
 fn void Workspace.completion_asked(&self, Cx* cx, ulong tab_id) {
 	if (self.pending != NONE || self.palette_open(cx)) return cx.skip_render();
@@ -227,7 +227,7 @@ fn void Workspace.completion_asked(&self, Cx* cx, ulong tab_id) {
 	cx.skip_render();
 }
 
-<* Answer `kit::on_hover_asked` from a tab's editor by querying `ccu-lsp` at `editor.hover_at`. *>
+<* Answer `editor.on_hover_asked` from a tab's editor by querying `ccu-lsp` at `editor.hover_at`. *>
 fn void Workspace.hover_asked(&self, Cx* cx, ulong tab_id) {
 	if (self.pending != NONE || self.palette_open(cx)) return cx.skip_render();
 	sz idx = find_tab_by_id(self, tab_id);
@@ -377,7 +377,7 @@ fn void lsp_ensure_started(Workspace* self, Cx* cx, String hint_path = "") @priv
 				kind: ERROR,
 				duration: kit::TOAST_FOREVER,
 				action: "Output",
-				on_action: cx.on_click(&Workspace.show_output)
+				on_action: cx.handler(&Workspace.show_output)
 			);
 			return;
 		}
@@ -580,7 +580,7 @@ fn void apply_lsp_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 					kind: ERROR,
 					duration: kit::TOAST_FOREVER,
 					action: "Output",
-					on_action: cx.on_click(&Workspace.show_output)
+					on_action: cx.handler(&Workspace.show_output)
 				);
 				self.lsp.status_toast = 0;
 			} else {
@@ -592,7 +592,7 @@ fn void apply_lsp_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 					kind: ERROR,
 					duration: kit::TOAST_FOREVER,
 					action: "Output",
-					on_action: cx.on_click(&Workspace.show_output)
+					on_action: cx.handler(&Workspace.show_output)
 				);
 			}
 		case ERROR:

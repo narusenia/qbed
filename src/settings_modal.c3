@@ -59,7 +59,7 @@ fn void render_settings_modal(Workspace* self, Cx* cx, Theme* t) @private {
 	};
 	headless::@modal(
 		cx,
-		cx.on_click(&Workspace.close_settings),
+		cx.handler(&Workspace.close_settings),
 		{ .flex = COLUMN, .align = CENTER, .justify = CENTER, .bg = { 0, 0, 0, 110 } }
 	) {
 		cx.@div(card) {

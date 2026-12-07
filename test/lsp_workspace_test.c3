@@ -136,7 +136,7 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 
 		if (!qbed_lsp_test::wait_for_lsp_ready(&app, ws)) return; // skip cleanly if ccu-lsp is not on PATH
 
-		// 1. Pointer hover via kit::on_hover_asked after kit::HOVER_DELAY on `add_one`.
+		// 1. Pointer hover via editor.on_hover_asked after kit::HOVER_DELAY on `add_one`.
 		{
 			Element* call_line = qbed_lsp_test::find_text_containing(app.root_tree(), "add_one(41)");
 			test::@check(call_line != null, "could not find add_one call line in tree");

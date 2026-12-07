@@ -83,7 +83,6 @@ struct Workspace {
 	usz settings_tab;
 	Scroll settings_scroll;
 	Scroll settings_keymap_scroll;
-	int last_dock_active; // last `dock.active` observed so clicks/drags on dock document tabs sync `active`
 	bool watch_settings;
 	WatchId settings_watch;
 	PaletteMode palette_mode;
@@ -137,7 +136,6 @@ fn entity::Handle{Workspace} create_workspace(
 	kit::Dock dock = make_dock_base();
 	Workspace ws = {
 		.active = -1,
-		.last_dock_active = -1,
 		.next_tab_id = 1,
 		.font = font,
 		.wrap = true,
@@ -182,7 +180,6 @@ fn entity::Handle{Workspace} create_workspace(
 		ws.active = 0;
 	}
 	load_dock_layout(&dock, layout_json);
-	ws.last_dock_active = dock.active;
 	ws.dock = entity::create(app, dock);
 	entity::Handle{Workspace} h = entity::create(app, ws);
 	Workspace* w = h.get(app)!!;
@@ -324,7 +321,6 @@ fn void Workspace.new_file(&self, Cx* cx) {
 	Tab tab = make_tab(self, cx.app, "", "");
 	self.dock.@change(cx ; kit::Dock* d) {
 		open_tab_in_dock(d, &tab);
-		self.last_dock_active = d.active;
 	};
 	self.tabs.push(tab);
 	self.active = self.tabs.len() - 1;
@@ -347,7 +343,6 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 			int panel = self.tabs[existing].dock_panel;
 			self.dock.@change(cx ; kit::Dock* d) {
 				if (panel >= 0) d.set_hidden(panel, false);
-				self.last_dock_active = d.active;
 			};
 			sync_tree_active(self, cx);
 			self.set_status("");
@@ -393,13 +388,11 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 				} else {
 					open_tab_in_dock(d, tab);
 				}
-				self.last_dock_active = d.active;
 			};
 		} else {
 			Tab tab = make_tab(self, cx.app, target, (String)data);
 			self.dock.@change(cx ; kit::Dock* d) {
 				open_tab_in_dock(d, &tab);
-				self.last_dock_active = d.active;
 			};
 			self.tabs.push(tab);
 			self.active = self.tabs.len() - 1;
@@ -430,7 +423,6 @@ fn void Workspace.select_tab(&self, Cx* cx, usz index) {
 	int panel = self.tabs[self.active].dock_panel;
 	self.dock.@change(cx ; kit::Dock* d) {
 		if (panel >= 0) d.set_hidden(panel, false);
-		self.last_dock_active = d.active;
 	};
 	sync_tree_active(self, cx);
 	cx.focus(self.tabs[self.active].editor);
@@ -442,16 +434,27 @@ fn void Workspace.focus_tab(&self, Cx* cx, ulong tab_id) {
 	sz idx = find_tab_by_id(self, tab_id);
 	if (idx < 0) return cx.skip_render();
 	int panel = self.tabs[idx].dock_panel;
-	if (idx == self.active && self.last_dock_active == panel) return cx.skip_render();
+	if (idx == self.active && self.dock.get(cx)!!.active == panel) return cx.skip_render();
 	self.active = idx;
 	self.dock.@change(cx ; kit::Dock* d) {
 		if (panel >= 0) d.active = panel;
-		self.last_dock_active = d.active;
 	};
 	sync_tree_active(self, cx);
 }
 
-<* Handle `kit::on_dock_close` when a document's close button or middle click asks to close it. *>
+<* Handle `dock.on_change` when the user makes another document active in the dock. *>
+fn void Workspace.dock_active_changed(&self, Cx* cx) {
+	int panel = self.dock.get(cx)!!.active;
+	sz idx = find_tab_by_dock_panel(self, panel);
+	if (idx < 0 || idx == self.active) return cx.skip_render();
+	self.active = idx;
+	sync_tree_active(self, cx);
+	if (self.pending == NONE && !self.settings_open && !self.palette_open(cx)) {
+		cx.focus(self.tabs[idx].editor);
+	}
+}
+
+<* Handle `dock.on_close` when a document's close button or middle click asks to close it. *>
 fn void Workspace.dock_close_document(&self, Cx* cx) {
 	int panel = self.dock.get(cx)!!.closing;
 	sz idx = find_tab_by_dock_panel(self, panel);
@@ -548,7 +551,6 @@ fn void Workspace.request_close_tab(&self, Cx* cx, usz index) {
 		int panel = self.tabs[idx].dock_panel;
 		self.dock.@change(cx ; kit::Dock* d) {
 			if (panel >= 0) d.set_hidden(panel, false);
-			self.last_dock_active = d.active;
 		};
 		sync_tree_active(self, cx);
 		self.pending = CLOSE_TAB;
@@ -578,7 +580,6 @@ fn void Workspace.request_close(&self, Cx* cx) {
 		int panel = self.tabs[dirty].dock_panel;
 		self.dock.@change(cx ; kit::Dock* d) {
 			if (panel >= 0) d.set_hidden(panel, false);
-			self.last_dock_active = d.active;
 		};
 		sync_tree_active(self, cx);
 		self.pending = CLOSE_WINDOW;
@@ -586,21 +587,6 @@ fn void Workspace.request_close(&self, Cx* cx) {
 		return;
 	}
 	cx.close_window();
-}
-
-<* Close guard callback: ask before closing when any tab has unsaved changes. *>
-fn void Workspace.ask_close(&self, Cx* cx) => self.request_close(cx);
-
-<* Minimize the window to the Dock or taskbar. *>
-fn void Workspace.minimize(&self, Cx* cx) {
-	cx.minimize_window();
-	cx.skip_render();
-}
-
-<* Maximize or restore the window. *>
-fn void Workspace.toggle_maximized(&self, Cx* cx) {
-	cx.toggle_maximized();
-	cx.skip_render();
 }
 
 <* Save the confirmed tab and continue the pending tab or window close. *>
@@ -697,10 +683,11 @@ fn void Workspace.show_output(&self, Cx* cx) {
 <* Reset the workspace dock back to `DEFAULT_LAYOUT`. *>
 fn void Workspace.reset_layout(&self, Cx* cx) {
 	if (self.pending != NONE) return;
+	int active_panel = self.active >= 0 ? self.tabs[self.active].dock_panel : -1;
 	self.dock.@change(cx ; kit::Dock* d) {
 		d.load(DEFAULT_LAYOUT)!!;
 		d.pinned_size = { };
-		self.last_dock_active = d.active;
+		if (active_panel >= 0) d.set_hidden(active_panel, false);
 	};
 }
 
@@ -716,7 +703,6 @@ fn void Workspace.open_problem(&self, Cx* cx, ProblemClick click) {
 		int panel = tab.dock_panel;
 		self.dock.@change(cx ; kit::Dock* d) {
 			if (panel >= 0) d.set_hidden(panel, false);
-			self.last_dock_active = d.active;
 		};
 		sync_tree_active(self, cx);
 		lsp::Diagnostic* d = &tab.syntax.diagnostics[click.diag_index];
@@ -941,7 +927,7 @@ fn void Workspace.reload_settings(&self, Cx* cx, bool from_watcher = false) {
 			kind: ERROR,
 			duration: kit::TOAST_FOREVER,
 			action: "Output",
-			on_action: cx.on_click(&Workspace.show_output)
+			on_action: cx.handler(&Workspace.show_output)
 		);
 		return;
 	}
@@ -1035,7 +1021,6 @@ fn void Workspace.context_menu_for_tab(&self, Cx* cx, ulong tab_id) {
 		int panel = self.tabs[idx].dock_panel;
 		self.dock.@change(cx ; kit::Dock* d) {
 			if (panel >= 0) d.active = panel;
-			self.last_dock_active = d.active;
 		};
 		sync_tree_active(self, cx);
 	}
@@ -1053,52 +1038,52 @@ fn void Workspace.context_menu(&self, Cx* cx) {
 				{
 					.label = "Go to Definition",
 					.keys = s.command_keys(GO_TO_DEFINITION),
-					.on = cx.on_click(&Workspace.go_to_definition),
+					.on = cx.handler(&Workspace.go_to_definition),
 					.icon = qbui::icon(Lucide.EXTERNAL_LINK),
 				},
 				{
 					.label = "Show Hover",
 					.keys = s.command_keys(SHOW_HOVER),
-					.on = cx.on_click(&Workspace.show_hover),
+					.on = cx.handler(&Workspace.show_hover),
 					.icon = qbui::icon(Lucide.INFO),
 				},
 				{
 					.label = "Trigger Completion",
 					.keys = s.command_keys(TRIGGER_COMPLETION),
-					.on = cx.on_click(&Workspace.trigger_completion),
+					.on = cx.handler(&Workspace.trigger_completion),
 					.icon = qbui::icon(Lucide.LIST),
 				},
 				{ },
 				{
 					.label = "Find…",
 					.keys = s.command_keys(FIND),
-					.on = cx.on_click(&Workspace.open_find),
+					.on = cx.handler(&Workspace.open_find),
 					.icon = qbui::icon(Lucide.SEARCH),
 				},
 				{ },
 				{
 					.label = "Cut",
 					.keys = s.command_keys(CUT),
-					.on = cx.on_click(&Workspace.edit, kit::EditorAction.CUT),
+					.on = cx.handler(&Workspace.edit, kit::EditorAction.CUT),
 					.icon = qbui::icon(Lucide.SCISSORS),
 				},
 				{
 					.label = "Copy",
 					.keys = s.command_keys(COPY),
-					.on = cx.on_click(&Workspace.edit, kit::EditorAction.COPY),
+					.on = cx.handler(&Workspace.edit, kit::EditorAction.COPY),
 					.icon = qbui::icon(Lucide.COPY),
 				},
 				{
 					.label = "Paste",
 					.keys = s.command_keys(PASTE),
-					.on = cx.on_click(&Workspace.edit, kit::EditorAction.PASTE),
+					.on = cx.handler(&Workspace.edit, kit::EditorAction.PASTE),
 					.icon = qbui::icon(Lucide.CLIPBOARD),
 				},
 				{ },
 				{
 					.label = "Select All",
 					.keys = s.command_keys(SELECT_ALL),
-					.on = cx.on_click(&Workspace.edit, kit::EditorAction.SELECT_ALL),
+					.on = cx.handler(&Workspace.edit, kit::EditorAction.SELECT_ALL),
 				},
 			}
 		);
@@ -1109,33 +1094,33 @@ fn void Workspace.context_menu(&self, Cx* cx) {
 			{
 				.label = "Find…",
 				.keys = s.command_keys(FIND),
-				.on = cx.on_click(&Workspace.open_find),
+				.on = cx.handler(&Workspace.open_find),
 				.icon = qbui::icon(Lucide.SEARCH),
 			},
 			{ },
 			{
 				.label = "Cut",
 				.keys = s.command_keys(CUT),
-				.on = cx.on_click(&Workspace.edit, kit::EditorAction.CUT),
+				.on = cx.handler(&Workspace.edit, kit::EditorAction.CUT),
 				.icon = qbui::icon(Lucide.SCISSORS),
 			},
 			{
 				.label = "Copy",
 				.keys = s.command_keys(COPY),
-				.on = cx.on_click(&Workspace.edit, kit::EditorAction.COPY),
+				.on = cx.handler(&Workspace.edit, kit::EditorAction.COPY),
 				.icon = qbui::icon(Lucide.COPY),
 			},
 			{
 				.label = "Paste",
 				.keys = s.command_keys(PASTE),
-				.on = cx.on_click(&Workspace.edit, kit::EditorAction.PASTE),
+				.on = cx.handler(&Workspace.edit, kit::EditorAction.PASTE),
 				.icon = qbui::icon(Lucide.CLIPBOARD),
 			},
 			{ },
 			{
 				.label = "Select All",
 				.keys = s.command_keys(SELECT_ALL),
-				.on = cx.on_click(&Workspace.edit, kit::EditorAction.SELECT_ALL),
+				.on = cx.handler(&Workspace.edit, kit::EditorAction.SELECT_ALL),
 			},
 		}
 	);
@@ -1145,20 +1130,6 @@ fn void Workspace.context_menu(&self, Cx* cx) {
 fn void Workspace.render(&self, Cx* cx) {
 	Theme* t = cx.theme();
 	kit::Dock* dock = self.dock.get(cx)!!;
-	if (dock.active != self.last_dock_active) {
-		self.last_dock_active = dock.active;
-		sz dock_idx = find_tab_by_dock_panel(self, dock.active);
-		if (dock_idx >= 0 && dock_idx != self.active) {
-			self.active = dock_idx;
-			if (try ft = self.tree.peek(cx)) {
-				ft.set_active(self.tabs[dock_idx].path);
-				(void)self.tree.notify(cx);
-			}
-			if (self.pending == NONE && !self.settings_open && !self.palette_open(cx)) {
-				cx.focus(self.tabs[dock_idx].editor);
-			}
-		}
-	}
 
 	bool any_modified = false;
 	sz modified_count = 0;
@@ -1183,7 +1154,7 @@ fn void Workspace.render(&self, Cx* cx) {
 			kind: ERROR,
 			duration: kit::TOAST_FOREVER,
 			action: "Output",
-			on_action: cx.on_click(&Workspace.show_output)
+			on_action: cx.handler(&Workspace.show_output)
 		);
 		replace_string(&self.startup_settings_warning, "");
 	}
@@ -1200,19 +1171,20 @@ fn void Workspace.render(&self, Cx* cx) {
 	String title_path = active ? (active.path.len ? active.path : "untitled") : "";
 	cx.set_title(window_title(title_path, tmem, self.root_dir));
 	cx.set_edited(any_modified);
-	cx.guard_close(any_modified ? cx.on_click(&Workspace.ask_close) : (On) { });
+	cx.guard_close(cx.handler(&Workspace.request_close), when: any_modified);
 
 	bool pal_open = self.palette_open(cx);
 	set_menus(self, cx, t, dock, active != null, pal_open);
-	kit::on_dock_close(cx, self.dock, cx.on_click(&Workspace.dock_close_document));
-	kit::on_change(cx, self.tree, cx.on_click(&Workspace.open_tree_selection));
-	kit::on_change(cx, self.palette, cx.on_click(&Workspace.palette_confirmed));
-	kit::on_palette_dismiss(cx, self.palette, cx.on_click(&Workspace.palette_dismissed));
-	kit::on_change(cx, self.find_input, cx.on_click(&Workspace.find_query_changed));
+	self.dock.on_close(cx, cx.handler(&Workspace.dock_close_document));
+	self.dock.on_change(cx, cx.handler(&Workspace.dock_active_changed));
+	self.tree.on_change(cx, cx.handler(&Workspace.open_tree_selection));
+	self.palette.on_change(cx, cx.handler(&Workspace.palette_confirmed));
+	self.palette.on_dismiss(cx, cx.handler(&Workspace.palette_dismissed));
+	self.find_input.on_change(cx, cx.handler(&Workspace.find_query_changed));
 	foreach (&tab : self.tabs) {
-		kit::on_change(cx, tab.editor, cx.on_click(&Workspace.editor_changed, tab.id));
-		kit::on_completion_asked(cx, tab.editor, cx.on_click(&Workspace.completion_asked, tab.id));
-		kit::on_hover_asked(cx, tab.editor, cx.on_click(&Workspace.hover_asked, tab.id));
+		tab.editor.on_change(cx, cx.handler(&Workspace.editor_changed, tab.id));
+		tab.editor.on_completion_asked(cx, cx.handler(&Workspace.completion_asked, tab.id));
+		tab.editor.on_hover_asked(cx, cx.handler(&Workspace.hover_asked, tab.id));
 	}
 
 	Style root_style = {
@@ -1477,7 +1449,6 @@ fn void remove_tab(Workspace* self, Cx* cx, sz index) @private {
 		if (panel >= 0) d.remove(panel);
 		next_dock_active = d.active;
 	};
-	self.last_dock_active = next_dock_active;
 
 	sz next_idx = find_tab_by_dock_panel(self, next_dock_active);
 	if (next_idx >= 0) {
@@ -1501,7 +1472,6 @@ fn void advance_window_close(Workspace* self, Cx* cx) @private {
 		int panel = self.tabs[next].dock_panel;
 		self.dock.@change(cx ; kit::Dock* d) {
 			if (panel >= 0) d.set_hidden(panel, false);
-			self.last_dock_active = d.active;
 		};
 		sync_tree_active(self, cx);
 		return;
@@ -1534,10 +1504,13 @@ fn void render_title_bar(Workspace* self, Cx* cx, Tab* active, bool active_modif
 		.title = workspace_label,
 		.detail = document_label,
 		.modified = active_modified,
-		.on_minimize = cx.on_click(&Workspace.minimize),
-		.on_maximize = cx.on_click(&Workspace.toggle_maximized),
-		.on_close = cx.on_click(&Workspace.request_close),
-	};
+		.on_minimize = cx.on_click(fn void (Workspace* s, Cx* c) {
+		c.minimize_window();
+		c.skip_render();
+	}), .on_maximize = cx.on_click(fn void (Workspace* s, Cx* c) {
+		c.toggle_maximized();
+		c.skip_render();
+	}), .on_close = cx.on_click(&Workspace.request_close), };
 	headless::@title_bar(cx, bar, look) {
 		if (self.root_dir.len) cx.icon(Lucide.FOLDER, { .w = 12, .color = t.muted });
 		cx.text(workspace_label, look.title);
@@ -1706,17 +1679,17 @@ fn MenuItem[] build_menu_group(
 			disabled = true;
 		}
 		bool checked = false;
-		On on = cx.on_click(&Workspace.run_command, spec.id);
+		On on = cx.handler(&Workspace.run_command, spec.id);
 		switch (spec.id) {
 			case TOGGLE_SIDEBAR:
 				checked = files_panel >= 0 && dock.showing(files_panel);
-				if (files_panel >= 0) on = cx.on_click(self.dock, &kit::Dock.toggle, files_panel);
+				if (files_panel >= 0) on = cx.handler(self.dock, &kit::Dock.toggle, files_panel);
 			case TOGGLE_PROBLEMS:
 				checked = problems_panel >= 0 && dock.showing(problems_panel);
-				if (problems_panel >= 0) on = cx.on_click(self.dock, &kit::Dock.toggle, problems_panel);
+				if (problems_panel >= 0) on = cx.handler(self.dock, &kit::Dock.toggle, problems_panel);
 			case TOGGLE_OUTPUT:
 				checked = output_panel >= 0 && dock.showing(output_panel);
-				if (output_panel >= 0) on = cx.on_click(self.dock, &kit::Dock.toggle, output_panel);
+				if (output_panel >= 0) on = cx.handler(self.dock, &kit::Dock.toggle, output_panel);
 			case TOGGLE_WRAP: checked = self.wrap;
 			case DARK_THEME: checked = !self.follows_system_theme && t.dark;
 			case LIGHT_THEME: checked = !self.follows_system_theme && !t.dark;

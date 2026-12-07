@@ -390,3 +390,49 @@ fn void dragging_a_document_tab_splits_editors_and_closing_last_shows_empty_view
 		test::@check(qbui::find_text(app.root_tree(), "New File") != null, "empty editor view should show");
 	};
 }
+
+fn void dock_on_change_syncs_active_tab_tree_and_focus_on_click_and_reset_keeps_active() {
+	@pool() {
+		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step10_dock_on_change")!!;
+		if (path::exists(root)) (void)path::rmtree(root);
+		path::mkdir(root, recursive: true)!!;
+		defer (void)path::rmtree(root);
+
+		path::Path a = root.tappend("alpha.c3")!!;
+		path::Path b = root.tappend("beta.c3")!!;
+		file::save(a, "module alpha;\n")!!;
+		file::save(b, "module beta;\n")!!;
+
+		App app;
+		defer app.free();
+		WorkspaceHandle ws = qbed_dock_test::@open_dock_ws(&app, path: a, text: "module alpha;\n", root_dir: root);
+		ws.@update(&app ; cx, w) {
+			test::@check(w.open_file(cx, b));
+		};
+		app.step();
+		test::eq(ws.get(&app)!!.active, 1);
+		test::eq(ws.get(&app)!!.tree.get(&app)!!.active_path, (String)b);
+
+		// Clicking the inactive alpha.c3 tab triggers dock.on_change -> Workspace.dock_active_changed.
+		Element* alpha_tab = qbed_dock_test::find_doc_tab_text(app.root_tree(), "alpha.c3");
+		test::@check(alpha_tab != null);
+		app.click_element(alpha_tab);
+		test::eq(ws.get(&app)!!.active, 0);
+		test::eq(ws.get(&app)!!.tree.get(&app)!!.active_path, (String)a);
+		test::@check(app.focused(ws.get(&app)!!.tabs[0].editor));
+
+		// Clicking beta.c3 switches back, and Reset Layout keeps beta.c3 active in both Workspace and Dock.
+		Element* beta_tab = qbed_dock_test::find_doc_tab_text(app.root_tree(), "beta.c3");
+		test::@check(beta_tab != null);
+		app.click_element(beta_tab);
+		test::eq(ws.get(&app)!!.active, 1);
+		test::eq(ws.get(&app)!!.tree.get(&app)!!.active_path, (String)b);
+
+		ws.@update(&app ; cx, w) {
+			w.reset_layout(cx);
+		};
+		app.step();
+		test::eq(ws.get(&app)!!.active, 1);
+		test::eq(ws.get(&app)!!.dock.get(&app)!!.active, ws.get(&app)!!.tabs[1].dock_panel);
+	};
+}
