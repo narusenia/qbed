@@ -15,6 +15,10 @@ Each entry:
 - Workaround in qbed: <none, or where the `shortcut:` comment is>
 ```
 
+## Kit candidates
+
+Parts written in qbed for the kit: `<file>` — what it does, its API, its tests.
+
 ## Open
 
 ## Fixed
