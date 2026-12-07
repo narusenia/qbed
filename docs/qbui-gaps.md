@@ -21,6 +21,33 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 
 ## Open
 
+### FileDialog cannot choose a folder
+
+- Step: 2
+- Tried: Adding a `File -> Open Folder…` menu command backed by `cx.choose_files(FileDialog, allocator)`.
+- Got: `FileDialogKind` only has `OPEN` and `SAVE`, and `FileDialog` has no directory-selection flag or kind, so `cx.choose_files` can only pick files, not a workspace folder.
+- Expected: A folder-picking mode on `FileDialog` (e.g. `FileDialogKind.FOLDER` or `bool directories`) wired to each platform backend (`NSOpenPanel.canChooseDirectories`, Windows `FOS_PICKFOLDERS`, Linux portal `directory`).
+- Smallest code: `qbui_core` `src/file_dialog.c3:5-18` (`FileDialogKind` / `FileDialog`).
+- Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (`set_menus`); workspace folders are opened via the CLI argument (`qbed <dir>`).
+
+### Bundled icon set lacks file, folder and sidebar icons
+
+- Step: 2
+- Tried: Drawing folder, open-folder, file, and sidebar toggle icons in the workspace file tree and tab strip from qbui's `IconName`.
+- Got: `IconName` only ships 8 primitives (`CHECK`, `CLOSE`, `PLUS`, `MINUS`, `CHEVRON_UP`, `CHEVRON_DOWN`, `CHEVRON_LEFT`, `CHEVRON_RIGHT`).
+- Expected: A broader bundled icon set in qbui covering common editor/workspace chrome (folder, open folder, file, sidebar/panel) so qbed can drop its inline SVGs.
+- Smallest code: `qbui_core` `src/icon.c3:35-58` (`IconName`) and `src/icons.c3`.
+- Workaround in qbed: `shortcut:` comment in `src/icons.c3` (`WorkspaceIcon` enum with inline SVGs).
+
+### headless::@splitter cannot draw a 1px divider inside its 5px drag hit area
+
+- Step: 2
+- Tried: Giving the workspace sidebar `kit::Split` a Zed-like 1px divider line while keeping a 5px pointer drag target via a custom `SplitSkin` calling `headless::@splitter`.
+- Got: `headless::SPLITTER` is fixed at `5` logical pixels and `headless::@splitter` emits a childless `cx.box` of that full width, so a skin can only paint a solid 5px bar rather than a 1px line inside a 5px hit box.
+- Expected: Either a container form of `headless::@splitter` that accepts a body (to place a 1px line inside the drag box) or a configurable splitter thickness/visual-line option on `Split`.
+- Smallest code: `qbui_kit` `src/headless/split.c3:7, 82-90` (`SPLITTER` and `@splitter`), `src/theme.c3` (`workspace_split_skin`).
+- Workaround in qbed: `shortcut:` comment in `src/theme.c3` (`workspace_split_skin` paints the 5px splitter in `t.surface` and `render_editor_pane` draws a separate 1px `t.border` on pane 1's left edge).
+
 ## Fixed
 
 ### Editor.look cannot follow theme changes
