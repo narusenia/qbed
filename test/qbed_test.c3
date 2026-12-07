@@ -1,17 +1,9 @@
 module qbed_test;
-import qbed, qbui, qbui::kit, qbui::entity, std::os::env, std::time;
+import qbed, qbui, qbui::kit, qbui::entity, std::time;
 
 alias WorkspaceHandle = entity::Handle{qbed::Workspace};
 
 const String[*] TEST_FONTS = { "Menlo", "Helvetica", "DejaVu Sans Mono", "DejaVu Sans", "Consolas", "Segoe UI" };
-
-macro void @step(App* app) {
-	app.frame();
-	@pool() {
-		Element* root = app.root_tree();
-		if (root) qbui::layout(root, 1000, 640, tmem, &app.fonts);
-	};
-}
 
 macro WorkspaceHandle @open_workspace(App* app, String path = "", String text = "", String root_dir = "") {
 	app.init(mem);
@@ -22,34 +14,9 @@ macro WorkspaceHandle @open_workspace(App* app, String path = "", String text = 
 	WorkspaceHandle ws = qbed::create_workspace(app, path: path, text: text, root_dir: root_dir, enable_lsp: false);
 	app.set_root(ws);
 	entity::Handle{kit::Editor} ed = ws.get(app)!!.active_editor();
-	if (ed.generation) app.set_focus(ed.index, ed.generation);
-	@step(app);
+	if (ed.generation) app.focus(ed);
+	app.step(1000, 640);
 	return ws;
-}
-
-macro void press(App* app, Key key, Modifiers mods = { }) {
-	app.key({ .kind = KEY_DOWN, .key = key, .mods = mods });
-	app.key({ .kind = KEY_UP, .key = key, .mods = mods });
-	@step(app);
-}
-
-macro void press_primary(App* app, char ch, bool shift = false) {
-	press(app, (Key)ch, { .cmd = env::DARWIN, .ctrl = !env::DARWIN, .shift = shift });
-}
-
-macro void type_text(App* app, String s) {
-	app.text({ .kind = TEXT, .text = s });
-	@step(app);
-}
-
-fn Element* find_text_element(Element* e, String target) {
-	if (!e) return null;
-	if (e.text == target) return e;
-	for (Element* c = e.first_child; c; c = c.next) {
-		Element* found = find_text_element(c, target);
-		if (found) return found;
-	}
-	return null;
 }
 
 fn Element* find_tab_text(Element* e, String target) {
@@ -74,24 +41,16 @@ fn Element* find_tree_text(Element* e, String target) {
 	return null;
 }
 
-fn void click_element(App* app, Element* target, uint button = qbui::LEFT_BUTTON) {
-	float x = target.rect.x + target.rect.w / 2;
-	float y = target.rect.y + target.rect.h / 2;
-	app.pointer({ .kind = POINTER_DOWN, .x = x, .y = y, .button = button, .clicks = 1 });
-	app.pointer({ .kind = POINTER_UP, .x = x, .y = y, .button = button });
-	@step(app);
-}
-
 fn void click_label(App* app, String label) {
-	Element* found = find_text_element(app.root_tree(), label);
+	Element* found = qbui::find_text(app.root_tree(), label);
 	test::@check(found != null, "element with label %s not found", label);
-	click_element(app, found);
+	app.click_element(found);
 }
 
 fn void click_tab(App* app, String label) {
 	Element* found = find_tab_text(app.root_tree(), label);
 	test::@check(found != null, "tab with label %s not found", label);
-	click_element(app, found);
+	app.click_element(found);
 }
 
 fn void click_tab_close(App* app, String label) {
@@ -103,13 +62,13 @@ fn void click_tab_close(App* app, String label) {
 	Element* close_btn = null;
 	for (Element* c = row.first_child; c; c = c.next) close_btn = c;
 	test::@check(close_btn != null, "tab close button missing");
-	click_element(app, close_btn);
+	app.click_element(close_btn);
 }
 
 fn void click_tree_item(App* app, String label) {
 	Element* found = find_tree_text(app.root_tree(), label);
 	test::@check(found != null, "tree item %s not found", label);
-	click_element(app, found);
+	app.click_element(found);
 }
 
 module qbed_test @test;
@@ -161,12 +120,12 @@ fn void editing_sets_modified_title_and_close_guard_and_undo_clears_them() {
 	test::@check(!app.window.edited);
 	test::@check(app.window.close_guard.deliver == null);
 
-	type_text(&app, "!");
+	app.type_text("!");
 	test::@check(ws.get(&app)!!.active_editor().get(&app)!!.modified());
 	test::@check(app.window.edited);
 	test::@check(app.window.close_guard.deliver != null);
 
-	press_primary(&app, 'z');
+	app.press("primary+z");
 	test::@check(!ws.get(&app)!!.active_editor().get(&app)!!.modified());
 	test::@check(!app.window.edited);
 	test::@check(app.window.close_guard.deliver == null);
@@ -183,17 +142,17 @@ fn void primary_s_saves_the_file_and_clears_modified_state() {
 		defer (void)file::delete(file_path);
 
 		WorkspaceHandle ws = @open_workspace(&app, path: file_path, text: "before\n");
-		type_text(&app, "after ");
+		app.type_text("after ");
 		test::@check(app.window.edited);
 
-		press_primary(&app, 's');
+		app.press("primary+s");
 		test::@check(!ws.get(&app)!!.active_editor().get(&app)!!.modified());
 		test::@check(!app.window.edited);
 		test::eq(ws.get(&app)!!.status, "Saved");
 		test::eq((String)file::load_temp(file_path)!!, "after before\n");
 
 		// editing again clears the transient status message
-		type_text(&app, "!");
+		app.type_text("!");
 		test::eq(ws.get(&app)!!.status, "");
 	};
 }
@@ -204,13 +163,13 @@ fn void closing_an_unmodified_tab_and_empty_window_works_immediately() {
 	WorkspaceHandle ws = @open_workspace(&app, path: "notes.txt", text: "clean");
 
 	// primary+w closes the active tab
-	press_primary(&app, 'w');
+	app.press("primary+w");
 	test::eq(ws.get(&app)!!.tabs.len(), 0);
 	test::eq(ws.get(&app)!!.pending, qbed::PendingAction.NONE);
 	test::@check(!app.window.close_asked);
 
 	// primary+w with no open tabs closes the window
-	press_primary(&app, 'w');
+	app.press("primary+w");
 	test::@check(app.window.close_asked);
 }
 
@@ -218,27 +177,27 @@ fn void closing_with_unsaved_changes_asks_blocks_typing_and_cancels_on_escape() 
 	App app;
 	defer app.free();
 	WorkspaceHandle ws = @open_workspace(&app, path: "notes.txt", text: "abc");
-	type_text(&app, "X");
+	app.type_text("X");
 	test::@check(app.window.close_guard.deliver != null);
 
 	app.request_close();
-	@step(&app);
+	app.step();
 	test::eq(ws.get(&app)!!.pending, qbed::PendingAction.CLOSE_WINDOW);
 	test::@check(!app.window.close_asked);
-	test::@check(find_text_element(app.root_tree(), "Save changes to notes.txt?") != null);
+	test::@check(qbui::find_text(app.root_tree(), "Save changes to notes.txt?") != null);
 
 	// typing while the dialog is open must not leak into the editor behind it
-	type_text(&app, "LEAK");
+	app.type_text("LEAK");
 	@pool() {
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "Xabc");
 	};
 
-	press(&app, ESCAPE);
+	app.press("escape");
 	test::eq(ws.get(&app)!!.pending, qbed::PendingAction.NONE);
 	test::@check(!app.window.close_asked);
 
 	// focus stays on the editor after cancelling
-	type_text(&app, "Y");
+	app.type_text("Y");
 	@pool() {
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "XYabc");
 	};
@@ -255,9 +214,9 @@ fn void close_dialog_save_writes_file_and_closes_window() {
 		defer (void)file::delete(file_path);
 
 		WorkspaceHandle ws = @open_workspace(&app, path: file_path, text: "orig");
-		type_text(&app, "new ");
+		app.type_text("new ");
 		app.request_close();
-		@step(&app);
+		app.step();
 
 		click_label(&app, "Save");
 		test::@check(app.window.close_asked);
@@ -277,9 +236,9 @@ fn void close_dialog_discard_closes_without_saving() {
 		defer (void)file::delete(file_path);
 
 		WorkspaceHandle ws = @open_workspace(&app, path: file_path, text: "keep");
-		type_text(&app, "drop ");
+		app.type_text("drop ");
 		app.request_close();
-		@step(&app);
+		app.step();
 
 		click_label(&app, "Don't Save");
 		test::@check(app.window.close_asked);
@@ -296,7 +255,7 @@ fn void switching_theme_updates_editor_look_in_the_same_frame() {
 	test::eq(e.look.caret, qbed::DARK_THEME.primary);
 
 	app.set_theme(qbed::LIGHT_THEME, (Duration)0);
-	@step(&app);
+	app.step();
 	test::eq(e.look.box.bg, qbed::LIGHT_THEME.background);
 	test::eq(e.look.caret, qbed::LIGHT_THEME.primary);
 }
@@ -318,35 +277,44 @@ fn void open_file_reuses_empty_tab_deduplicates_and_reports_errors() {
 
 		// starts with an empty untitled tab, which open_file reuses
 		WorkspaceHandle ws = @open_workspace(&app);
-		Cx cx = { .app = &app, .entity = ws.index };
-		test::@check(ws.get(&app)!!.open_file(&cx, a));
-		@step(&app);
+		ws.@update(&app ; cx, w) {
+			test::@check(w.open_file(cx, a));
+		};
+		app.step();
 		test::eq(ws.get(&app)!!.tabs.len(), 1);
 		test::eq(ws.get(&app)!!.active_path(), (String)a);
 		test::eq(app.window.title, "qbed_step2_open_a.txt — qbed");
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "alpha\n");
 
 		// opening a second file creates a second tab
-		test::@check(ws.get(&app)!!.open_file(&cx, b));
-		@step(&app);
+		ws.@update(&app ; cx, w) {
+			test::@check(w.open_file(cx, b));
+		};
+		app.step();
 		test::eq(ws.get(&app)!!.tabs.len(), 2);
 		test::eq(ws.get(&app)!!.active, 1);
 		test::eq(ws.get(&app)!!.active_path(), (String)b);
 
 		// re-opening the first file switches back without duplicating
-		test::@check(ws.get(&app)!!.open_file(&cx, a));
-		@step(&app);
+		ws.@update(&app ; cx, w) {
+			test::@check(w.open_file(cx, a));
+		};
+		app.step();
 		test::eq(ws.get(&app)!!.tabs.len(), 2);
 		test::eq(ws.get(&app)!!.active, 0);
 
 		// binary files are refused without adding a tab
-		test::@check(!ws.get(&app)!!.open_file(&cx, bin));
+		ws.@update(&app ; cx, w) {
+			test::@check(!w.open_file(cx, bin));
+		};
 		test::@check(ws.get(&app)!!.status_error);
 		test::eq(ws.get(&app)!!.tabs.len(), 2);
 
 		// missing files report an error and keep the active tab
 		path::Path missing = dir.tappend("qbed_step2_does_not_exist_999.txt")!!;
-		test::@check(!ws.get(&app)!!.open_file(&cx, missing));
+		ws.@update(&app ; cx, w) {
+			test::@check(!w.open_file(cx, missing));
+		};
 		test::@check(ws.get(&app)!!.status_error);
 		test::eq(ws.get(&app)!!.active_path(), (String)a);
 	};
@@ -429,7 +397,7 @@ fn void workspace_folder_opens_sidebar_folds_tree_and_moves_between_tabs() {
 		);
 		click_tab(&app, "a.c3");
 		test::eq(ws.get(&app)!!.active, 1);
-		type_text(&app, "// edited\n");
+		app.type_text("// edited\n");
 		test::@check(ws.get(&app)!!.tabs[1].editor.get(&app)!!.modified());
 		test::@check(!ws.get(&app)!!.tabs[2].editor.get(&app)!!.modified());
 		test::@check(app.window.edited);
@@ -466,7 +434,7 @@ fn void tab_close_button_closes_clean_tab_and_confirms_modified_tab() {
 		test::eq(ws.get(&app)!!.tabs.len(), 2);
 
 		// modify two.c3
-		type_text(&app, "!");
+		app.type_text("!");
 		test::@check(ws.get(&app)!!.tabs[1].editor.get(&app)!!.modified());
 
 		// close clean tab one.c3 via its close button
@@ -478,13 +446,13 @@ fn void tab_close_button_closes_clean_tab_and_confirms_modified_tab() {
 		// close modified tab two.c3 via its close button -> asks first
 		click_tab_close(&app, "two.c3");
 		test::eq(ws.get(&app)!!.pending, qbed::PendingAction.CLOSE_TAB);
-		test::@check(find_text_element(app.root_tree(), "Save changes to two.c3?") != null);
+		test::@check(qbui::find_text(app.root_tree(), "Save changes to two.c3?") != null);
 
 		// cancel returns focus to editor and keeps tab open
-		press(&app, ESCAPE);
+		app.press("escape");
 		test::eq(ws.get(&app)!!.pending, qbed::PendingAction.NONE);
 		test::eq(ws.get(&app)!!.tabs.len(), 1);
-		type_text(&app, "?");
+		app.type_text("?");
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "!?two");
 
 		// close again and discard
@@ -513,21 +481,21 @@ fn void closing_window_with_multiple_modified_tabs_prompts_for_each() {
 		defer app.free();
 		WorkspaceHandle ws = @open_workspace(&app, root_dir: root);
 		click_tree_item(&app, "first.c3");
-		type_text(&app, "1:");
+		app.type_text("1:");
 		click_tree_item(&app, "second.c3");
-		type_text(&app, "2:");
+		app.type_text("2:");
 
 		app.request_close();
-		@step(&app);
+		app.step();
 		test::eq(ws.get(&app)!!.pending, qbed::PendingAction.CLOSE_WINDOW);
-		test::@check(find_text_element(app.root_tree(), "Save changes to first.c3?") != null);
+		test::@check(qbui::find_text(app.root_tree(), "Save changes to first.c3?") != null);
 		test::@check(!app.window.close_asked);
 
 		// save first.c3 -> advances to second.c3 without closing yet
 		click_label(&app, "Save");
 		test::@check(!app.window.close_asked);
 		test::eq(ws.get(&app)!!.pending, qbed::PendingAction.CLOSE_WINDOW);
-		test::@check(find_text_element(app.root_tree(), "Save changes to second.c3?") != null);
+		test::@check(qbui::find_text(app.root_tree(), "Save changes to second.c3?") != null);
 
 		// discard second.c3 -> closes window
 		click_label(&app, "Don't Save");
@@ -545,15 +513,15 @@ fn void primary_b_toggles_sidebar_panel() {
 	test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 	test::@check(app.focused(ed));
 
-	press_primary(&app, 'b');
+	app.press("primary+b");
 	test::@check(!qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 	test::@check(app.focused(ed));
-	type_text(&app, "!");
+	app.type_text("!");
 	@pool() {
 		test::eq(ed.get(&app)!!.text(tmem), "!hello");
 	};
 
-	press_primary(&app, 'b');
+	app.press("primary+b");
 	test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 	test::@check(app.focused(ed));
 }
@@ -585,7 +553,7 @@ fn void many_open_tabs_scroll_horizontally_in_tab_bar() {
 	App app;
 	defer app.free();
 	WorkspaceHandle ws = @open_workspace(&app);
-	for (int i = 0; i < 14; i++) press_primary(&app, 'n');
+	for (int i = 0; i < 14; i++) app.press("primary+n");
 	test::eq(ws.get(&app)!!.tabs.len(), 15);
 	qbed::Workspace* w = ws.get(&app)!!;
 	kit::Dock* d = w.dock.get(&app)!!;
@@ -609,10 +577,11 @@ fn void middle_clicking_a_tab_closes_it_and_duplicate_names_show_parent_hint() {
 		App app;
 		defer app.free();
 		WorkspaceHandle ws = @open_workspace(&app, root_dir: root);
-		Cx cx = { .app = &app, .entity = ws.index };
-		test::@check(ws.get(&app)!!.open_file(&cx, a));
-		test::@check(ws.get(&app)!!.open_file(&cx, b));
-		@step(&app);
+		ws.@update(&app ; cx, w) {
+			test::@check(w.open_file(cx, a));
+			test::@check(w.open_file(cx, b));
+		};
+		app.step();
 
 		// both tabs share basename "main.c3", so parent folder hints appear in the tab bar
 		test::@check(find_tab_text(app.root_tree(), "alpha") != null);
@@ -621,7 +590,7 @@ fn void middle_clicking_a_tab_closes_it_and_duplicate_names_show_parent_hint() {
 		// middle-click closes the tab under the pointer
 		Element* tab_label = find_tab_text(app.root_tree(), "alpha");
 		test::@check(tab_label != null);
-		click_element(&app, tab_label, qbui::MIDDLE_BUTTON);
+		app.click_element(tab_label, qbui::MIDDLE_BUTTON);
 		test::eq(ws.get(&app)!!.tabs.len(), 1);
 		test::eq(ws.get(&app)!!.active_path(), (String)b);
 	};
@@ -640,20 +609,21 @@ fn void workspace_title_bar_shows_folder_and_file_and_open_folder_loads_sidebar(
 		App app;
 		defer app.free();
 		WorkspaceHandle ws = @open_workspace(&app);
-		press_primary(&app, 'b');
+		app.press("primary+b");
 		test::@check(!qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 
 		// opening a folder reveals the Files panel and updates the custom title bar
-		Cx cx = { .app = &app, .entity = ws.index };
-		test::@check(ws.get(&app)!!.open_folder(&cx, root));
-		@step(&app);
+		ws.@update(&app ; cx, w) {
+			test::@check(w.open_folder(cx, root));
+		};
+		app.step();
 		test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 		test::eq(ws.get(&app)!!.root_dir, (String)root);
 		test::eq(app.window_area(500, 16), WindowArea.DRAG);
 
 		// clicking the file in the tree opens it and displays it in the title bar
 		click_tree_item(&app, "note.txt");
-		Element* bar_ws = find_text_element(app.root_tree(), "qbed_step2_open_folder");
+		Element* bar_ws = qbui::find_text(app.root_tree(), "qbed_step2_open_folder");
 		test::@check(bar_ws != null && bar_ws.rect.y < kit::TITLE_BAR_HEIGHT);
 	};
 }
@@ -667,7 +637,7 @@ fn void command_palette_lists_every_menu_command_with_its_shortcut() {
 	test::@check(menu_commands > 0);
 
 	// Cmd/Ctrl+Shift+P opens the command palette listing every menu command and its shortcut
-	press_primary(&app, 'p', shift: true);
+	app.press("primary+shift+p");
 	kit::CommandPalette* pal = ws.get(&app)!!.palette.get(&app)!!;
 	test::@check(pal.open);
 	test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.COMMANDS);
@@ -677,17 +647,17 @@ fn void command_palette_lists_every_menu_command_with_its_shortcut() {
 	}
 
 	// typing in the palette filters commands and does not leak into the editor behind it
-	type_text(&app, "sidebar");
+	app.type_text("sidebar");
 	test::eq(pal.filtered.len(), 1);
 	@pool() {
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "hello");
 	};
 
 	// pressing Cmd/Ctrl+Shift+P again toggles the command palette closed and restores editor focus
-	press_primary(&app, 'p', shift: true);
+	app.press("primary+shift+p");
 	test::@check(!ws.get(&app)!!.palette.get(&app)!!.open);
 	test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.NONE);
-	type_text(&app, "!");
+	app.type_text("!");
 	@pool() {
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "!hello");
 	};
@@ -707,93 +677,93 @@ fn void workspace_commands_can_be_run_from_the_command_palette() {
 
 		// View: Toggle Sidebar
 		test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
-		press_primary(&app, 'p', shift: true);
-		type_text(&app, "toggle sidebar");
-		press(&app, ENTER);
+		app.press("primary+shift+p");
+		app.type_text("toggle sidebar");
+		app.press("enter");
 		test::@check(!qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 
 		// View: Toggle Wrap Lines
 		test::@check(ws.get(&app)!!.wrap);
-		press_primary(&app, 'p', shift: true);
-		type_text(&app, "wrap lines");
-		press(&app, ENTER);
+		app.press("primary+shift+p");
+		app.type_text("wrap lines");
+		app.press("enter");
 		test::@check(!ws.get(&app)!!.wrap);
 
 		// View: Light Theme -> Dark Theme -> Follow System Theme
-		press_primary(&app, 'p', shift: true);
-		type_text(&app, "light theme");
-		press(&app, ENTER);
+		app.press("primary+shift+p");
+		app.type_text("light theme");
+		app.press("enter");
 		test::@check(!app.theme_to.dark);
 		test::@check(!ws.get(&app)!!.follows_system_theme);
 
-		press_primary(&app, 'p', shift: true);
-		type_text(&app, "dark theme");
-		press(&app, ENTER);
+		app.press("primary+shift+p");
+		app.type_text("dark theme");
+		app.press("enter");
 		test::@check(app.theme_to.dark);
 
-		press_primary(&app, 'p', shift: true);
-		type_text(&app, "follow system");
-		press(&app, ENTER);
+		app.press("primary+shift+p");
+		app.type_text("follow system");
+		app.press("enter");
 		test::@check(ws.get(&app)!!.follows_system_theme);
 
 		// Edit commands run on the active editor after confirming in the palette
-		type_text(&app, "beta ");
+		app.type_text("beta ");
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "beta alpha");
-		press_primary(&app, 'p', shift: true);
-		type_text(&app, "edit undo");
-		press(&app, ENTER);
+		app.press("primary+shift+p");
+		app.type_text("edit undo");
+		app.press("enter");
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "alpha");
 
-		press_primary(&app, 'p', shift: true);
-		type_text(&app, "edit redo");
-		press(&app, ENTER);
+		app.press("primary+shift+p");
+		app.type_text("edit redo");
+		app.press("enter");
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "beta alpha");
 
-		press_primary(&app, 'p', shift: true);
-		type_text(&app, "select all");
-		press(&app, ENTER);
-		press_primary(&app, 'p', shift: true);
-		type_text(&app, "edit copy");
-		press(&app, ENTER);
-		press_primary(&app, 'p', shift: true);
-		type_text(&app, "edit cut");
-		press(&app, ENTER);
+		app.press("primary+shift+p");
+		app.type_text("select all");
+		app.press("enter");
+		app.press("primary+shift+p");
+		app.type_text("edit copy");
+		app.press("enter");
+		app.press("primary+shift+p");
+		app.type_text("edit cut");
+		app.press("enter");
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "");
-		press_primary(&app, 'p', shift: true);
-		type_text(&app, "edit paste");
-		press(&app, ENTER);
+		app.press("primary+shift+p");
+		app.type_text("edit paste");
+		app.press("enter");
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "beta alpha");
 
 		// File: Save writes to disk
-		press_primary(&app, 'p', shift: true);
-		type_text(&app, "file save");
-		press(&app, ENTER);
+		app.press("primary+shift+p");
+		app.type_text("file save");
+		app.press("enter");
 		test::@check(!ws.get(&app)!!.active_editor().get(&app)!!.modified());
 		test::eq((String)file::load_temp(file_path)!!, "beta alpha");
 
 		// File: Quick Open File switches directly into file search mode
-		press_primary(&app, 'p', shift: true);
-		type_text(&app, "quick open");
-		press(&app, ENTER);
+		app.press("primary+shift+p");
+		app.type_text("quick open");
+		app.press("enter");
 		test::@check(ws.get(&app)!!.palette.get(&app)!!.open);
 		test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.FILES);
-		press(&app, ESCAPE);
+		app.press("escape");
 
 		// File: New File and File: Close Tab
-		press_primary(&app, 'p', shift: true);
-		type_text(&app, "new file");
-		press(&app, ENTER);
+		app.press("primary+shift+p");
+		app.type_text("new file");
+		app.press("enter");
 		test::eq(ws.get(&app)!!.tabs.len(), 2);
 
-		press_primary(&app, 'p', shift: true);
-		type_text(&app, "close tab");
-		press(&app, ENTER);
+		app.press("primary+shift+p");
+		app.type_text("close tab");
+		app.press("enter");
 		test::eq(ws.get(&app)!!.tabs.len(), 1);
 
 		// File: Close Window
-		press_primary(&app, 'p', shift: true);
-		type_text(&app, "close window");
-		press(&app, ENTER);
+		app.press("primary+shift+p");
+		app.type_text("close window");
+		app.press("enter");
 		test::@check(app.window.close_asked);
 	};
 }
@@ -819,7 +789,7 @@ fn void file_search_walks_workspace_skips_git_and_build_and_opens_fuzzy_match() 
 		WorkspaceHandle ws = @open_workspace(&app, root_dir: root);
 
 		// Cmd/Ctrl+P walks workspace files, skipping .git and build
-		press_primary(&app, 'p');
+		app.press("primary+p");
 		test::@check(ws.get(&app)!!.palette.get(&app)!!.open);
 		test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.FILES);
 		test::eq(ws.get(&app)!!.palette_files.len(), 3);
@@ -831,16 +801,16 @@ fn void file_search_walks_workspace_skips_git_and_build_and_opens_fuzzy_match() 
 		test::eq(file_pal.items[1].icon.svg, qbui::icon(Lucide.FILE_CODE).svg);
 
 		// Fuzzy match "ws" opens src/workspace.c3
-		type_text(&app, "ws");
-		press(&app, ENTER);
+		app.type_text("ws");
+		app.press("enter");
 		test::@check(!ws.get(&app)!!.palette.get(&app)!!.open);
 		test::eq(qbed::file_name(ws.get(&app)!!.active_path()), "workspace.c3");
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "module ws;\n");
 
 		// Fuzzy match "rdmp" opens docs/roadmap.md in a second tab
-		press_primary(&app, 'p');
-		type_text(&app, "rdmp");
-		press(&app, ENTER);
+		app.press("primary+p");
+		app.type_text("rdmp");
+		app.press("enter");
 		test::eq(ws.get(&app)!!.tabs.len(), 2);
 		test::eq(qbed::file_name(ws.get(&app)!!.active_path()), "roadmap.md");
 	};
@@ -852,24 +822,24 @@ fn void palette_supports_mode_switching_and_select_all_inside_search_input() {
 	WorkspaceHandle ws = @open_workspace(&app, path: "notes.txt", text: "keep me");
 
 	// Open command palette, type wrong query, press primary+a to replace query without touching the editor
-	press_primary(&app, 'p', shift: true);
-	type_text(&app, "wrong");
-	press_primary(&app, 'a');
-	type_text(&app, "wrap");
+	app.press("primary+shift+p");
+	app.type_text("wrong");
+	app.press("primary+a");
+	app.type_text("wrap");
 	test::eq(ws.get(&app)!!.palette.get(&app)!!.input.get(&app)!!.text(), "wrap");
 	@pool() {
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "keep me");
 	};
 
 	// Press primary+p while command palette is open to switch straight into file search
-	press_primary(&app, 'p');
+	app.press("primary+p");
 	test::@check(ws.get(&app)!!.palette.get(&app)!!.open);
 	test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.FILES);
 
 	// Escape dismisses and returns focus to the editor
-	press(&app, ESCAPE);
+	app.press("escape");
 	test::@check(!ws.get(&app)!!.palette.get(&app)!!.open);
-	type_text(&app, "!");
+	app.type_text("!");
 	@pool() {
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "!keep me");
 	};

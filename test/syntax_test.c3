@@ -5,14 +5,6 @@ alias WorkspaceHandle = entity::Handle{qbed::Workspace};
 
 const String[*] SYNTAX_TEST_FONTS = { "Menlo", "Helvetica", "DejaVu Sans Mono", "DejaVu Sans", "Consolas", "Segoe UI" };
 
-macro void @step_app(App* app) {
-	app.frame();
-	@pool() {
-		Element* root = app.root_tree();
-		if (root) qbui::layout(root, 1000, 640, tmem, &app.fonts);
-	};
-}
-
 macro WorkspaceHandle @open_ws(App* app, String path = "", String text = "") {
 	app.init(mem);
 	app.set_theme(qbed::DARK_THEME, (Duration)0);
@@ -22,8 +14,8 @@ macro WorkspaceHandle @open_ws(App* app, String path = "", String text = "") {
 	WorkspaceHandle ws = qbed::create_workspace(app, path: path, text: text, enable_lsp: false);
 	app.set_root(ws);
 	entity::Handle{kit::Editor} ed = ws.get(app)!!.active_editor();
-	if (ed.generation) app.set_focus(ed.index, ed.generation);
-	@step_app(app);
+	if (ed.generation) app.focus(ed);
+	app.step(1000, 640);
 	return ws;
 }
 
@@ -335,7 +327,7 @@ fn void workspace_editor_renders_multiline_block_comments_theme_switches_and_edi
 
 	// switching to LIGHT_THEME updates syntax colors in the same frame
 	app.set_theme(qbed::LIGHT_THEME, (Duration)0);
-	qbed_syntax_test::@step_app(&app);
+	app.step();
 	skip0 = 0;
 	code_line = qbed_syntax_test::find_styled_line(app.root_tree(), "int x = 1;", &skip0);
 	skip1 = 1;
@@ -344,8 +336,7 @@ fn void workspace_editor_renders_multiline_block_comments_theme_switches_and_edi
 	test::eq(qbed_syntax_test::run_color_at(comment_line.runs, 0), qbed::LIGHT_SYNTAX.comment);
 
 	// typing `/* ` at the start of line 0 turns line 0 into a block comment immediately
-	app.text({ .kind = TEXT, .text = "/* " });
-	qbed_syntax_test::@step_app(&app);
+	app.type_text("/* ");
 	skip0 = 0;
 	Element* commented = qbed_syntax_test::find_styled_line(app.root_tree(), "/* int x = 1;", &skip0);
 	test::@check(commented != null);
@@ -353,7 +344,7 @@ fn void workspace_editor_renders_multiline_block_comments_theme_switches_and_edi
 
 	// IME composition on a highlighted line keeps runs sorted and within bounds
 	app.text({ .kind = COMPOSE, .text = "かな", .selection_start = -1 });
-	qbed_syntax_test::@step_app(&app);
+	app.step();
 	skip0 = 0;
 	Element* composed = qbed_syntax_test::find_styled_line(app.root_tree(), "/* かなint x = 1;", &skip0);
 	test::@check(composed != null);
@@ -385,7 +376,7 @@ fn void scrolled_editor_and_multiple_tabs_keep_accurate_syntax_highlighting() {
 	kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
 	ed.scroll.y = ed.row_height * 45;
 	(void)ws.get(&app)!!.active_editor().notify(&app);
-	qbed_syntax_test::@step_app(&app);
+	app.step();
 
 	sz skip = 0;
 	Element* inside = qbed_syntax_test::find_styled_line(app.root_tree(), "int inside_10 = 10;", &skip);
@@ -404,12 +395,13 @@ fn void scrolled_editor_and_multiple_tabs_keep_accurate_syntax_highlighting() {
 		file::save(tmp, "{\n  \"key\": 123\n}\n")!!;
 		defer (void)file::delete(tmp);
 
-		Cx cx = { .app = &app, .entity = ws.index };
-		test::@check(ws.get(&app)!!.open_file(&cx, tmp));
-		qbed_syntax_test::@step_app(&app);
+		ws.@update(&app ; cx, w) {
+			test::@check(w.open_file(cx, tmp));
+		};
+		app.step();
 
 		app.set_theme(qbed::LIGHT_THEME, (Duration)0);
-		qbed_syntax_test::@step_app(&app);
+		app.step();
 
 		skip = 0;
 		Element* json_line = qbed_syntax_test::find_styled_line(app.root_tree(), "  \"key\": 123", &skip);
@@ -428,9 +420,10 @@ fn void saving_untitled_tab_with_extension_enables_syntax_highlighting() {
 	@pool() {
 		path::Path tmp = path::temp_directory(tmem)!!.tappend("qbed_step4_save_as.toml")!!;
 		defer (void)file::delete(tmp);
-		Cx cx = { .app = &app, .entity = ws.index };
-		test::@check(ws.get(&app)!!.save_to(&cx, tmp));
-		qbed_syntax_test::@step_app(&app);
+		ws.@update(&app ; cx, w) {
+			test::@check(w.save_to(cx, tmp));
+		};
+		app.step();
 
 		test::eq(ws.get(&app)!!.active_tab().syntax.tree.language, syntax::Language.TOML);
 		sz skip = 0;
@@ -450,18 +443,17 @@ fn void incremental_edits_undo_redo_multicaret_and_set_text_update_syntax_tree()
 	kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
 
 	// insert `/* ` at start of line 0 -> turns both lines into a block comment via on_change + ts_tree_edit
-	app.text({ .kind = TEXT, .text = "/* " });
-	qbed_syntax_test::@step_app(&app);
+	app.type_text("/* ");
 	sz skip = 0;
 	Element* line1 = qbed_syntax_test::find_styled_line(app.root_tree(), "int b = 2;", &skip);
 	test::@check(line1 != null);
 	test::eq(qbed_syntax_test::run_color_at(line1.runs, 0), qbed::DARK_SYNTAX.comment);
 
 	// undo reverts line 1 back to normal C3 code
-	Cx ed_cx = { .app = &app, .entity = ws.get(&app)!!.active_editor().index };
-	ed.act(&ed_cx, UNDO);
-	(void)ws.get(&app)!!.active_editor().notify(&app);
-	qbed_syntax_test::@step_app(&app);
+	ws.get(&app)!!.active_editor().@update(&app ; cx, e) {
+		e.act(cx, UNDO);
+	};
+	app.step();
 	skip = 0;
 	line1 = qbed_syntax_test::find_styled_line(app.root_tree(), "int b = 2;", &skip);
 	test::@check(line1 != null);
@@ -469,9 +461,10 @@ fn void incremental_edits_undo_redo_multicaret_and_set_text_update_syntax_tree()
 	test::eq(qbed_syntax_test::run_color_at(line1.runs, 8), qbed::DARK_SYNTAX.number);
 
 	// redo restores the block comment
-	ed.act(&ed_cx, REDO);
-	(void)ws.get(&app)!!.active_editor().notify(&app);
-	qbed_syntax_test::@step_app(&app);
+	ws.get(&app)!!.active_editor().@update(&app ; cx, e) {
+		e.act(cx, REDO);
+	};
+	app.step();
 	skip = 0;
 	line1 = qbed_syntax_test::find_styled_line(app.root_tree(), "int b = 2;", &skip);
 	test::@check(line1 != null);
@@ -480,7 +473,7 @@ fn void incremental_edits_undo_redo_multicaret_and_set_text_update_syntax_tree()
 	// set_text notifies on_change and reparses the replacement text
 	ed.set_text("fn void ok() {}\nint c = 3;\n");
 	(void)ws.get(&app)!!.active_editor().notify(&app);
-	qbed_syntax_test::@step_app(&app);
+	app.step();
 	skip = 0;
 	Element* fn_line = qbed_syntax_test::find_styled_line(app.root_tree(), "fn void ok() {}", &skip);
 	test::@check(fn_line != null);
@@ -491,8 +484,7 @@ fn void incremental_edits_undo_redo_multicaret_and_set_text_update_syntax_tree()
 	// multi-caret edit fires two on_change edits before a single incremental reparse
 	ed.set_caret(0);
 	ed.add_caret(16);
-	app.text({ .kind = TEXT, .text = "// " });
-	qbed_syntax_test::@step_app(&app);
+	app.type_text("// ");
 	skip = 0;
 	Element* c0 = qbed_syntax_test::find_styled_line(app.root_tree(), "// fn void ok() {}", &skip);
 	skip = 0;

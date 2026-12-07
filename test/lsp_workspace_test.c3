@@ -1,17 +1,9 @@
 module qbed_lsp_test;
-import qbui::kit::lsp, qbed, qbui, qbui::entity, qbui::kit, rope, std::io::file, std::io::path, std::os::env, std::thread, std::time;
+import qbui::kit::lsp, qbed, qbui, qbui::entity, qbui::kit, rope, std::io::file, std::io::path, std::thread, std::time;
 
 alias WorkspaceHandle = entity::Handle{qbed::Workspace};
 
 const String[*] LSP_TEST_FONTS = { "Menlo", "Helvetica", "DejaVu Sans Mono", "DejaVu Sans", "Consolas", "Segoe UI" };
-
-macro void @step_lsp(App* app) {
-	app.frame();
-	@pool() {
-		Element* root = app.root_tree();
-		if (root) qbui::layout(root, 1000, 640, tmem, &app.fonts);
-	};
-}
 
 macro WorkspaceHandle @open_lsp_ws(App* app, String path = "", String text = "", String root_dir = "") {
 	app.init(mem);
@@ -22,14 +14,14 @@ macro WorkspaceHandle @open_lsp_ws(App* app, String path = "", String text = "",
 	WorkspaceHandle ws = qbed::create_workspace(app, path: path, text: text, root_dir: root_dir, enable_lsp: true);
 	app.set_root(ws);
 	entity::Handle{kit::Editor} ed = ws.get(app)!!.active_editor();
-	if (ed.generation) app.set_focus(ed.index, ed.generation);
-	@step_lsp(app);
+	if (ed.generation) app.focus(ed);
+	app.step(1000, 640);
 	return ws;
 }
 
 fn void pump_tasks(App* app) {
-	@step_lsp(app);
-	if (app.needs_frame()) @step_lsp(app);
+	app.step();
+	if (app.needs_frame()) app.step();
 }
 
 fn bool wait_for_lsp_ready(App* app, WorkspaceHandle ws) {
@@ -41,12 +33,6 @@ fn bool wait_for_lsp_ready(App* app, WorkspaceHandle ws) {
 		thread::sleep_ms(20);
 	}
 	return false;
-}
-
-fn void press_key(App* app, Key key, Modifiers mods = { }) {
-	app.key({ .kind = KEY_DOWN, .key = key, .mods = mods });
-	app.key({ .kind = KEY_UP, .key = key, .mods = mods });
-	@step_lsp(app);
 }
 
 fn Element* find_text_containing(Element* e, String needle) {
@@ -68,16 +54,6 @@ fn Element* find_underlined_line(Element* e, String needle, Color color) {
 	}
 	for (Element* c = e.first_child; c; c = c.next) {
 		Element* found = find_underlined_line(c, needle, color);
-		if (found) return found;
-	}
-	return null;
-}
-
-fn Element* find_exact_text(Element* e, String text) {
-	if (!e) return null;
-	if (e.text == text) return e;
-	for (Element* c = e.first_child; c; c = c.next) {
-		Element* found = find_exact_text(c, text);
 		if (found) return found;
 	}
 	return null;
@@ -176,7 +152,7 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 
 			app.set_time((Duration)1_000_000);
 			app.pointer({ .kind = POINTER_MOVE, .x = hx, .y = hy });
-			qbed_lsp_test::@step_lsp(&app);
+			app.step();
 
 			app.set_time((Duration)1_000_000 + kit::HOVER_DELAY + qbui::ms(10));
 			bool got_hover = false;
@@ -192,7 +168,7 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			test::@check(qbed_lsp_test::find_text_containing(app.root_tree(), "Adds one to n.") != null);
 
 			// Escape / editor action dismisses hover.
-			qbed_lsp_test::press_key(&app, ESCAPE);
+			app.press("escape");
 			test::eq(ws.get(&app)!!.active_editor().get(&app)!!.hover_text.len, 0);
 		}
 
@@ -202,9 +178,9 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			sz off = qbed::lsp_position_to_offset(&ed.buffer.text, { 3, 10 });
 			ed.set_caret(off);
 			(void)ws.get(&app)!!.active_editor().notify(&app);
-			qbed_lsp_test::@step_lsp(&app);
+			app.step();
 
-			qbed_lsp_test::press_key(&app, F12);
+			app.press("f12");
 			bool jumped = false;
 			for (int i = 0; i < 120 && !jumped; i++) {
 				qbed_lsp_test::pump_tasks(&app);
@@ -218,9 +194,10 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 
 		// Switch back to main.c3 (tab 0).
 		{
-			Cx cx = { .app = &app, .entity = ws.index };
-			ws.get(&app)!!.select_tab(&cx, 0);
-			qbed_lsp_test::@step_lsp(&app);
+			ws.@update(&app ; cx, w) {
+				w.select_tab(cx, 0);
+			};
+			app.step();
 			test::@check(ws.get(&app)!!.active_path().ends_with("main.c3"));
 		}
 
@@ -231,10 +208,9 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			sz off = qbed::lsp_position_to_offset(&ed.buffer.text, { 3, 8 });
 			ed.set_caret(off);
 			(void)ws.get(&app)!!.active_editor().notify(&app);
-			qbed_lsp_test::@step_lsp(&app);
+			app.step();
 
-			app.text({ .kind = TEXT, .text = "add_" });
-			qbed_lsp_test::@step_lsp(&app);
+			app.type_text("add_");
 			bool got_comp = false;
 			for (int i = 0; i < 120 && !got_comp; i++) {
 				qbed_lsp_test::pump_tasks(&app);
@@ -253,7 +229,7 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 					break;
 				}
 			}
-			qbed_lsp_test::press_key(&app, ENTER);
+			app.press("enter");
 			test::@check(!ws.get(&app)!!.active_editor().get(&app)!!.completing);
 			String updated = ws.get(&app)!!.active_editor().get(&app)!!.text(tmem);
 			test::@check(updated.contains("return add_one"), "completion acceptance did not insert add_one");
@@ -264,10 +240,10 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
 			ed.set_text("module demo;\n\nfn int main() {\n\tint x = \"bad\";\n\treturn x;\n}\n");
 			(void)ws.get(&app)!!.active_editor().notify(&app);
-			qbed_lsp_test::@step_lsp(&app);
+			app.step();
 
 			// Save triggers ccu-lsp c3c check.
-			qbed_lsp_test::press_key(&app, (Key)'s', { .cmd = env::DARWIN, .ctrl = !env::DARWIN });
+			app.press("primary+s");
 			bool got_diag = false;
 			for (int i = 0; i < 200 && !got_diag; i++) {
 				qbed_lsp_test::pump_tasks(&app);
@@ -280,17 +256,13 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			qbed::Tab* tab = ws.get(&app)!!.active_tab();
 			test::eq(tab.syntax.diagnostics[0].severity, lsp::DiagnosticSeverity.ERROR);
 			test::eq(tab.syntax.diagnostics[0].range.start.line, 3);
-			Element* line_num = qbed_lsp_test::find_exact_text(app.root_tree(), "4");
+			Element* line_num = qbui::find_text(app.root_tree(), "4");
 			test::@check(line_num != null, "line number 4 not found in editor gutter");
 			Element* gutter_icon = qbed_lsp_test::find_gutter_icon_on_row(app.root_tree(), line_num, ed.row_height);
 			test::@check(gutter_icon != null, "diagnostic gutter icon not rendered left of line number 4");
 
 			// Clicking the gutter marker focuses the diagnostic line and reports its message.
-			float gx = gutter_icon.rect.x + gutter_icon.rect.w / 2;
-			float gy = gutter_icon.rect.y + gutter_icon.rect.h / 2;
-			app.pointer({ .kind = POINTER_DOWN, .x = gx, .y = gy, .button = qbui::LEFT_BUTTON, .clicks = 1 });
-			app.pointer({ .kind = POINTER_UP, .x = gx, .y = gy, .button = qbui::LEFT_BUTTON });
-			qbed_lsp_test::@step_lsp(&app);
+			app.click_element(gutter_icon);
 			qbed::CaretPosition clicked_caret = qbed::caret_position(ws.get(&app)!!.active_editor().get(&app)!!);
 			test::eq(clicked_caret.line, 4);
 			test::@check(ws.get(&app)!!.status.len > 0);
@@ -298,7 +270,7 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			ws.get(&app)!!.set_status("");
 			ed.set_caret(0);
 			(void)ws.get(&app)!!.active_editor().notify(&app);
-			qbed_lsp_test::@step_lsp(&app);
+			app.step();
 
 			Element* bad_line = qbed_lsp_test::find_underlined_line(
 				app.root_tree(),
@@ -309,7 +281,7 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			test::@check(qbui::is_sorted(bad_line.runs), "diagnostic overlay broke TextRun sort order");
 
 			// F8 jumps to the diagnostic and displays its message in the status bar.
-			qbed_lsp_test::press_key(&app, F8);
+			app.press("f8");
 			qbed::CaretPosition caret = qbed::caret_position(ws.get(&app)!!.active_editor().get(&app)!!);
 			test::eq(caret.line, 4);
 			test::@check(ws.get(&app)!!.status.len > 0);
@@ -318,8 +290,8 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			// Fixing the error and saving clears the diagnostics.
 			ed.set_text(main_code);
 			(void)ws.get(&app)!!.active_editor().notify(&app);
-			qbed_lsp_test::@step_lsp(&app);
-			qbed_lsp_test::press_key(&app, (Key)'s', { .cmd = env::DARWIN, .ctrl = !env::DARWIN });
+			app.step();
+			app.press("primary+s");
 			bool cleared = false;
 			for (int i = 0; i < 200 && !cleared; i++) {
 				qbed_lsp_test::pump_tasks(&app);

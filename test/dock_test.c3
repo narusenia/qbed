@@ -1,17 +1,9 @@
 module qbed_dock_test;
-import qbui::kit::lsp, qbed, qbui, qbui::entity, qbui::kit, qbui::kit::headless, std::os::env, std::time;
+import qbui::kit::lsp, qbed, qbui, qbui::entity, qbui::kit, qbui::kit::headless, std::time;
 
 alias WorkspaceHandle = entity::Handle{qbed::Workspace};
 
 const String[*] DOCK_TEST_FONTS = { "Menlo", "Helvetica", "DejaVu Sans Mono", "DejaVu Sans", "Consolas", "Segoe UI" };
-
-macro void @step(App* app) {
-	app.frame();
-	@pool() {
-		Element* root = app.root_tree();
-		if (root) qbui::layout(root, 1000, 640, tmem, &app.fonts);
-	};
-}
 
 macro WorkspaceHandle @open_dock_ws(
 	App* app,
@@ -35,31 +27,9 @@ macro WorkspaceHandle @open_dock_ws(
 	);
 	app.set_root(ws);
 	entity::Handle{kit::Editor} ed = ws.get(app)!!.active_editor();
-	if (ed.generation) app.set_focus(ed.index, ed.generation);
-	@step(app);
-	(void)ws.get(app)!!.dock.notify(app); // as drawing the window does when a measured size changed
-	@step(app);
+	if (ed.generation) app.focus(ed);
+	app.step(1000, 640);
 	return ws;
-}
-
-macro void press_key(App* app, Key key, Modifiers mods = { }) {
-	app.key({ .kind = KEY_DOWN, .key = key, .mods = mods });
-	app.key({ .kind = KEY_UP, .key = key, .mods = mods });
-	@step(app);
-}
-
-macro void press_primary(App* app, char ch, bool shift = false) {
-	press_key(app, (Key)ch, { .cmd = env::DARWIN, .ctrl = !env::DARWIN, .shift = shift });
-}
-
-fn Element* find_text(Element* e, String target) {
-	if (!e) return null;
-	if (e.text == target) return e;
-	for (Element* c = e.first_child; c; c = c.next) {
-		Element* found = find_text(c, target);
-		if (found) return found;
-	}
-	return null;
 }
 
 fn Element* find_doc_tab_text(Element* e, String target) {
@@ -133,14 +103,11 @@ fn void default_dock_layout_places_files_center_editor_and_hidden_bottom_panels(
 	App app;
 	defer app.free();
 	WorkspaceHandle ws = qbed_dock_test::@open_dock_ws(&app, path: "demo.c3", text: "module demo;\n");
-	Element* files_tab = qbed_dock_test::find_text(app.root_tree(), "Files");
+	Element* files_tab = qbui::find_text(app.root_tree(), "Files");
 	test::@check(files_tab != null && files_tab.rect.x < 40, "no left tool stripe");
-	test::@check(
-		qbed_dock_test::find_text(app.root_tree(), "Editor") == null,
-		"center editor must not show a dock tab"
-	);
-	test::@check(qbed_dock_test::find_text(app.root_tree(), "demo.c3") != null);
-	test::@check(qbed_dock_test::find_text(app.root_tree(), "Problems") == null, "hidden Problems renders no tab");
+	test::@check(qbui::find_text(app.root_tree(), "Editor") == null, "center editor must not show a dock tab");
+	test::@check(qbui::find_text(app.root_tree(), "demo.c3") != null);
+	test::@check(qbui::find_text(app.root_tree(), "Problems") == null, "hidden Problems renders no tab");
 }
 
 fn void dragging_a_dock_tab_rearranges_panels_and_persists_across_launches() {
@@ -157,8 +124,8 @@ fn void dragging_a_dock_tab_rearranges_panels_and_persists_across_launches() {
 			defer app.free();
 			WorkspaceHandle ws = qbed_dock_test::@open_dock_ws(&app, path: "demo.c3", text: "fn void main() {}\n");
 
-			Element* files_tab = qbed_dock_test::find_text(app.root_tree(), "Files");
-			Element* doc_tab = qbed_dock_test::find_text(app.root_tree(), "demo.c3");
+			Element* files_tab = qbui::find_text(app.root_tree(), "Files");
+			Element* doc_tab = qbui::find_text(app.root_tree(), "demo.c3");
 			test::@check(files_tab != null && doc_tab != null);
 			test::@check(files_tab.rect.x < doc_tab.rect.x, "Files starts left of Editor");
 
@@ -170,16 +137,16 @@ fn void dragging_a_dock_tab_rearranges_panels_and_persists_across_launches() {
 
 			app.pointer({ .kind = POINTER_DOWN, .x = sx, .y = sy, .button = qbui::LEFT_BUTTON });
 			app.pointer({ .kind = POINTER_MOVE, .x = dx - 2, .y = dy });
-			qbed_dock_test::@step(&app);
+			app.step();
 			app.pointer({ .kind = POINTER_MOVE, .x = dx, .y = dy });
-			qbed_dock_test::@step(&app);
+			app.step();
 			app.pointer({ .kind = POINTER_UP, .x = dx, .y = dy, .button = qbui::LEFT_BUTTON });
-			qbed_dock_test::@step(&app);
+			app.step();
 			(void)ws.get(&app)!!.dock.notify(&app);
-			qbed_dock_test::@step(&app);
+			app.step();
 
-			Element* files_after = qbed_dock_test::find_text(app.root_tree(), "Files");
-			Element* doc_after = qbed_dock_test::find_text(app.root_tree(), "demo.c3");
+			Element* files_after = qbui::find_text(app.root_tree(), "Files");
+			Element* doc_after = qbui::find_text(app.root_tree(), "demo.c3");
 			test::@check(files_after != null && doc_after != null);
 			test::@check(files_after.rect.x > doc_after.rect.x, "Files should now be docked right of Editor");
 
@@ -203,8 +170,8 @@ fn void dragging_a_dock_tab_rearranges_panels_and_persists_across_launches() {
 				layout_json: loaded_text
 			);
 
-			Element* files_restored = qbed_dock_test::find_text(app.root_tree(), "Files");
-			Element* doc_restored = qbed_dock_test::find_text(app.root_tree(), "demo.c3");
+			Element* files_restored = qbui::find_text(app.root_tree(), "Files");
+			Element* doc_restored = qbui::find_text(app.root_tree(), "demo.c3");
 			test::@check(files_restored != null && doc_restored != null);
 			test::@check(files_restored.rect.x > doc_restored.rect.x, "Restored layout kept Files right of Editor");
 			test::eq(ws.get(&app)!!.dock.get(&app)!!.save(tmem), saved_json);
@@ -235,39 +202,34 @@ fn void hiding_panels_restores_their_split_and_status_bar_buttons_toggle_them() 
 	int split = d.nodes[files_group].parent;
 	d.nodes[split].share = 0.3f;
 	(void)ws.get(&app)!!.dock.notify(&app);
-	qbed_dock_test::@step(&app);
+	app.step();
 
 	// Clicking the left status bar toggle hides Files without losing its group or split share.
 	Element* left_toggle = qbed_dock_test::find_status_bar_icon_at_x(app.root_tree(), 0, 40, 610);
 	test::@check(left_toggle != null, "left sidebar toggle icon missing in status bar");
-	float lx = left_toggle.rect.x + left_toggle.rect.w / 2;
-	float ly = left_toggle.rect.y + left_toggle.rect.h / 2;
-	app.pointer({ .kind = POINTER_DOWN, .x = lx, .y = ly, .button = qbui::LEFT_BUTTON, .clicks = 1 });
-	app.pointer({ .kind = POINTER_UP, .x = lx, .y = ly, .button = qbui::LEFT_BUTTON });
-	qbed_dock_test::@step(&app);
+	app.click_element(left_toggle);
 
 	d = ws.get(&app)!!.dock.get(&app)!!;
 	test::@check(!qbed::dock_panel_showing(d, qbed::PANEL_FILES));
-	test::@check(qbed_dock_test::find_text(app.root_tree(), "Files") == null);
+	test::@check(qbui::find_text(app.root_tree(), "Files") == null);
 	test::eq(d.panels[files].group, files_group);
 
 	// Cmd/Ctrl+B brings Files right back at its previous split share.
-	qbed_dock_test::press_primary(&app, 'b');
+	app.press("primary+b");
 	d = ws.get(&app)!!.dock.get(&app)!!;
 	test::@check(qbed::dock_panel_showing(d, qbed::PANEL_FILES));
 	test::eq_approx(d.nodes[split].share, 0.3f, places: 3);
 
 	// Hide Files and open Output, then View: Reset Layout restores the default layout.
-	qbed_dock_test::press_primary(&app, 'b');
-	qbed_dock_test::press_primary(&app, 'j', shift: true);
+	app.press("primary+b");
+	app.press("primary+shift+j");
 	d = ws.get(&app)!!.dock.get(&app)!!;
 	test::@check(!qbed::dock_panel_showing(d, qbed::PANEL_FILES));
 	test::@check(qbed::dock_panel_showing(d, qbed::PANEL_OUTPUT));
 
-	qbed_dock_test::press_primary(&app, 'p', shift: true);
-	app.text({ .kind = TEXT, .text = "reset layout" });
-	qbed_dock_test::@step(&app);
-	qbed_dock_test::press_key(&app, ENTER);
+	app.press("primary+shift+p");
+	app.type_text("reset layout");
+	app.press("enter");
 
 	d = ws.get(&app)!!.dock.get(&app)!!;
 	test::@check(qbed::dock_panel_showing(d, qbed::PANEL_FILES));
@@ -286,9 +248,9 @@ fn void bottom_problems_and_output_panels_open_persist_and_jump_on_click() {
 	);
 
 	// Cmd/Ctrl+J reveals the bottom Problems panel showing "No problems.".
-	qbed_dock_test::press_primary(&app, 'j');
+	app.press("primary+j");
 	test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_PROBLEMS));
-	test::@check(qbed_dock_test::find_text(app.root_tree(), "No problems.") != null);
+	test::@check(qbui::find_text(app.root_tree(), "No problems.") != null);
 
 	// Inject a diagnostic on line 4 (0-based line 3) and verify clicking it jumps the caret there.
 	qbed::Tab* tab = ws.get(&app)!!.active_tab();
@@ -300,15 +262,11 @@ fn void bottom_problems_and_output_panels_open_persist_and_jump_on_click() {
 		}
 	);
 	(void)ws.notify(&app);
-	qbed_dock_test::@step(&app);
+	app.step();
 
-	Element* row = qbed_dock_test::find_text(app.root_tree(), "type mismatch");
+	Element* row = qbui::find_text(app.root_tree(), "type mismatch");
 	test::@check(row != null, "diagnostic message should render in Problems panel");
-	float rx = row.rect.x + row.rect.w / 2;
-	float ry = row.rect.y + row.rect.h / 2;
-	app.pointer({ .kind = POINTER_DOWN, .x = rx, .y = ry, .button = qbui::LEFT_BUTTON, .clicks = 1 });
-	app.pointer({ .kind = POINTER_UP, .x = rx, .y = ry, .button = qbui::LEFT_BUTTON });
-	qbed_dock_test::@step(&app);
+	app.click_element(row);
 
 	qbed::CaretPosition caret = qbed::caret_position(ws.get(&app)!!.active_editor().get(&app)!!);
 	test::eq(caret.line, 4);
@@ -316,10 +274,10 @@ fn void bottom_problems_and_output_panels_open_persist_and_jump_on_click() {
 
 	// Cmd/Ctrl+Shift+J reveals Output in the same bottom group; both tabs show with Output active.
 	ws.get(&app)!!.append_output("opened broken.c3");
-	qbed_dock_test::press_primary(&app, 'j', shift: true);
+	app.press("primary+shift+j");
 	test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_OUTPUT));
-	test::@check(qbed_dock_test::find_text(app.root_tree(), "Problems") != null);
-	test::@check(qbed_dock_test::find_text(app.root_tree(), "Output") != null);
+	test::@check(qbui::find_text(app.root_tree(), "Problems") != null);
+	test::@check(qbui::find_text(app.root_tree(), "Output") != null);
 	test::@check(qbed_dock_test::find_text_containing(app.root_tree(), "opened broken.c3") != null);
 
 	// Persisting the layout preserves which panels are hidden or visible.
@@ -343,8 +301,10 @@ fn void center_editor_rejects_middle_drop_and_cannot_be_hidden() {
 	int files_group = d.panels[files].group;
 
 	// Dropping Files onto the middle of the center Editor group is refused.
-	Cx cx = { .app = &app, .entity = ws.get(&app)!!.dock.index };
-	d.drop(&cx, { d.panels[editor].group, MIDDLE }, { ws.get(&app)!!.dock.index, files });
+	entity::Handle{kit::Dock} dock_h = ws.get(&app)!!.dock;
+	dock_h.@update(&app ; cx, dock) {
+		dock.drop(cx, { dock.panels[editor].group, MIDDLE }, { dock_h.index, files });
+	};
 	test::eq(d.panels[files].group, files_group);
 	test::@check(d.panels[files].group != d.panels[editor].group);
 
@@ -371,11 +331,10 @@ fn void dragging_a_document_tab_splits_editors_and_closing_last_shows_empty_view
 		App app;
 		defer app.free();
 		WorkspaceHandle ws = qbed_dock_test::@open_dock_ws(&app, path: a, text: "module alpha;\n", root_dir: root);
-		Cx cx = { .app = &app, .entity = ws.index };
-		test::@check(ws.get(&app)!!.open_file(&cx, b));
-		qbed_dock_test::@step(&app);
-		(void)ws.get(&app)!!.dock.notify(&app);
-		qbed_dock_test::@step(&app);
+		ws.@update(&app ; cx, w) {
+			test::@check(w.open_file(cx, b));
+		};
+		app.step();
 
 		// Drag beta.c3 tab onto the right quarter of the editor group to split editors side-by-side.
 		Element* beta_tab = qbed_dock_test::find_doc_tab_text(app.root_tree(), "beta.c3");
@@ -387,30 +346,26 @@ fn void dragging_a_document_tab_splits_editors_and_closing_last_shows_empty_view
 
 		app.pointer({ .kind = POINTER_DOWN, .x = sx, .y = sy, .button = qbui::LEFT_BUTTON });
 		app.pointer({ .kind = POINTER_MOVE, .x = dx - 2, .y = dy });
-		qbed_dock_test::@step(&app);
+		app.step();
 		app.pointer({ .kind = POINTER_MOVE, .x = dx, .y = dy });
-		qbed_dock_test::@step(&app);
+		app.step();
 		app.pointer({ .kind = POINTER_UP, .x = dx, .y = dy, .button = qbui::LEFT_BUTTON });
-		qbed_dock_test::@step(&app);
+		app.step();
 		(void)ws.get(&app)!!.dock.notify(&app);
-		qbed_dock_test::@step(&app);
+		app.step();
 
 		// Both editors are now visible simultaneously in two separate dock groups.
 		kit::Dock* d = ws.get(&app)!!.dock.get(&app)!!;
 		int pa = ws.get(&app)!!.tabs[0].dock_panel;
 		int pb = ws.get(&app)!!.tabs[1].dock_panel;
 		test::@check(d.panels[pa].group != d.panels[pb].group, "alpha.c3 and beta.c3 should be in distinct groups");
-		Element* alpha_code = qbed_dock_test::find_text(app.root_tree(), "module alpha;");
-		Element* beta_code = qbed_dock_test::find_text(app.root_tree(), "module beta;");
+		Element* alpha_code = qbui::find_text(app.root_tree(), "module alpha;");
+		Element* beta_code = qbui::find_text(app.root_tree(), "module beta;");
 		test::@check(alpha_code != null && beta_code != null, "both split editors should be visible");
 		test::@check(alpha_code.rect.x < beta_code.rect.x, "alpha.c3 stays left of beta.c3");
 
 		// Clicking inside the left split editor activates alpha.c3.
-		float ax = alpha_code.rect.x + 10;
-		float ay = alpha_code.rect.y + alpha_code.rect.h / 2;
-		app.pointer({ .kind = POINTER_DOWN, .x = ax, .y = ay, .button = qbui::LEFT_BUTTON, .clicks = 1 });
-		app.pointer({ .kind = POINTER_UP, .x = ax, .y = ay, .button = qbui::LEFT_BUTTON });
-		qbed_dock_test::@step(&app);
+		app.click(alpha_code.rect.x + 10, alpha_code.rect.y + alpha_code.rect.h / 2);
 		test::eq(ws.get(&app)!!.active_path(), (String)a);
 
 		// Saving and loading with both documents reopened preserves the split editor groups.
@@ -426,12 +381,12 @@ fn void dragging_a_document_tab_splits_editors_and_closing_last_shows_empty_view
 		);
 
 		// Closing both documents collapses the split and shows the center empty view.
-		qbed_dock_test::press_primary(&app, 'w');
+		app.press("primary+w");
 		test::eq(ws.get(&app)!!.tabs.len(), 1);
 		test::eq(ws.get(&app)!!.active_path(), (String)b);
 
-		qbed_dock_test::press_primary(&app, 'w');
+		app.press("primary+w");
 		test::eq(ws.get(&app)!!.tabs.len(), 0);
-		test::@check(qbed_dock_test::find_text(app.root_tree(), "New File") != null, "empty editor view should show");
+		test::@check(qbui::find_text(app.root_tree(), "New File") != null, "empty editor view should show");
 	};
 }

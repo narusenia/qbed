@@ -1,17 +1,9 @@
 module qbed_ux_test;
-import qbed, qbui, qbui::entity, qbui::kit, std::os::env, std::time;
+import qbed, qbui, qbui::entity, qbui::kit, std::time;
 
 alias WorkspaceHandle = entity::Handle{qbed::Workspace};
 
 const String[*] UX_TEST_FONTS = { "Menlo", "Helvetica", "DejaVu Sans Mono", "DejaVu Sans", "Consolas", "Segoe UI" };
-
-macro void @step(App* app) {
-	app.frame();
-	@pool() {
-		Element* root = app.root_tree();
-		if (root) qbui::layout(root, 1000, 640, tmem, &app.fonts);
-	};
-}
 
 macro WorkspaceHandle @open_ux_ws(App* app, String path = "", String text = "") {
 	app.init(mem);
@@ -22,29 +14,9 @@ macro WorkspaceHandle @open_ux_ws(App* app, String path = "", String text = "") 
 	WorkspaceHandle ws = qbed::create_workspace(app, path: path, text: text, enable_lsp: false);
 	app.set_root(ws);
 	entity::Handle{kit::Editor} ed = ws.get(app)!!.active_editor();
-	if (ed.generation) app.set_focus(ed.index, ed.generation);
-	@step(app);
+	if (ed.generation) app.focus(ed);
+	app.step(1000, 640);
 	return ws;
-}
-
-macro void press_key(App* app, Key key, Modifiers mods = { }) {
-	app.key({ .kind = KEY_DOWN, .key = key, .mods = mods });
-	app.key({ .kind = KEY_UP, .key = key, .mods = mods });
-	@step(app);
-}
-
-macro void press_primary(App* app, char ch, bool shift = false) {
-	press_key(app, (Key)ch, { .cmd = env::DARWIN, .ctrl = !env::DARWIN, .shift = shift });
-}
-
-fn Element* find_text(Element* e, String target) {
-	if (!e) return null;
-	if (e.text == target) return e;
-	for (Element* c = e.first_child; c; c = c.next) {
-		Element* found = find_text(c, target);
-		if (found) return found;
-	}
-	return null;
 }
 
 fn bool has_bg_run_at(TextRun[] runs, sz offset) {
@@ -55,7 +27,7 @@ fn bool has_bg_run_at(TextRun[] runs, sz offset) {
 }
 
 module qbed_ux_test @test;
-import qbed, qbui, qbui::entity, qbui::kit, std::io::file, std::io::path, std::os::env, std::time;
+import qbed, qbui, qbui::entity, qbui::kit, std::io::file, std::io::path, std::time;
 
 fn void completion_popup_look_and_detail_formatting_stay_compact() {
 	Theme dark = qbed::DARK_THEME;
@@ -125,47 +97,47 @@ fn void find_bar_searches_highlights_steps_and_closes_cleanly() {
 	);
 
 	// Cmd/Ctrl+F opens the Find bar and focuses its input.
-	qbed_ux_test::press_primary(&app, 'f');
+	app.press("primary+f");
 	test::@check(ws.get(&app)!!.find_open);
-	app.text({ .kind = TEXT, .text = "alpha" });
-	qbed_ux_test::@step(&app);
+	app.type_text("alpha");
 
-	test::@check(qbed_ux_test::find_text(app.root_tree(), "1 / 3") != null);
+	test::@check(qbui::find_text(app.root_tree(), "1 / 3") != null);
 	kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
-	test::eq(ed.selections[ed.primary].anchor, 0);
-	test::eq(ed.selections[ed.primary].caret, 5);
+	test::eq(ed.selection().anchor, 0);
+	test::eq(ed.caret(), 5);
 
 	// Matching lines receive background highlight runs without losing syntax coloring.
-	Element* second_line = qbed_ux_test::find_text(app.root_tree(), "alpha two");
+	Element* second_line = qbui::find_text(app.root_tree(), "alpha two");
 	test::@check(second_line != null && qbed_ux_test::has_bg_run_at(second_line.runs, 0));
 
 	// Enter advances to match 2 / 3, then 3 / 3, then wraps to 1 / 3.
-	qbed_ux_test::press_key(&app, ENTER);
-	test::@check(qbed_ux_test::find_text(app.root_tree(), "2 / 3") != null);
-	test::eq(ed.selections[ed.primary].anchor, 10);
+	app.press("enter");
+	test::@check(qbui::find_text(app.root_tree(), "2 / 3") != null);
+	test::eq(ed.selection().anchor, 10);
 
-	qbed_ux_test::press_key(&app, ENTER);
-	test::@check(qbed_ux_test::find_text(app.root_tree(), "3 / 3") != null);
-	test::eq(ed.selections[ed.primary].anchor, 20);
+	app.press("enter");
+	test::@check(qbui::find_text(app.root_tree(), "3 / 3") != null);
+	test::eq(ed.selection().anchor, 20);
 
-	qbed_ux_test::press_key(&app, ENTER);
-	test::@check(qbed_ux_test::find_text(app.root_tree(), "1 / 3") != null);
+	app.press("enter");
+	test::@check(qbui::find_text(app.root_tree(), "1 / 3") != null);
 
 	// Shift+Enter steps backward, wrapping to 3 / 3.
-	qbed_ux_test::press_key(&app, ENTER, { .shift = true });
-	test::@check(qbed_ux_test::find_text(app.root_tree(), "3 / 3") != null);
+	app.press("shift+enter");
+	test::@check(qbui::find_text(app.root_tree(), "3 / 3") != null);
 
 	// Toggling case sensitivity narrows to only exact "alpha" (1 / 1).
-	Cx cx = { .app = &app, .entity = ws.index };
-	ws.get(&app)!!.toggle_find_case(&cx);
-	qbed_ux_test::@step(&app);
-	test::@check(qbed_ux_test::find_text(app.root_tree(), "1 / 1") != null);
-	test::eq(ed.selections[ed.primary].anchor, 10);
+	ws.@update(&app ; cx, w) {
+		w.toggle_find_case(cx);
+	};
+	app.step();
+	test::@check(qbui::find_text(app.root_tree(), "1 / 1") != null);
+	test::eq(ed.selection().anchor, 10);
 
 	// Escape closes the Find bar, removes highlights and restores editor focus.
-	qbed_ux_test::press_key(&app, ESCAPE);
+	app.press("escape");
 	test::@check(!ws.get(&app)!!.find_open);
-	Element* line_after = qbed_ux_test::find_text(app.root_tree(), "alpha two");
+	Element* line_after = qbui::find_text(app.root_tree(), "alpha two");
 	test::@check(line_after != null && !qbed_ux_test::has_bg_run_at(line_after.runs, 0));
 }
 
@@ -175,11 +147,10 @@ fn void go_to_line_and_tab_cycling_navigate_cleanly() {
 	WorkspaceHandle ws = qbed_ux_test::@open_ux_ws(&app, path: "a.c3", text: "line 1\nline 2\nline 3 text\nline 4\n");
 
 	// Ctrl+G opens Go to Line and jumps to 3:6.
-	qbed_ux_test::press_key(&app, (Key)'g', { .ctrl = true });
+	app.press("ctrl+g");
 	test::@check(ws.get(&app)!!.goto_open);
-	app.text({ .kind = TEXT, .text = "3:6" });
-	qbed_ux_test::@step(&app);
-	qbed_ux_test::press_key(&app, ENTER);
+	app.type_text("3:6");
+	app.press("enter");
 
 	test::@check(!ws.get(&app)!!.goto_open);
 	qbed::CaretPosition pos = qbed::caret_position(ws.get(&app)!!.active_editor().get(&app)!!);
@@ -187,15 +158,15 @@ fn void go_to_line_and_tab_cycling_navigate_cleanly() {
 	test::eq(pos.column, 6);
 
 	// Open two more tabs and cycle forward and backward with primary+shift+] / [.
-	qbed_ux_test::press_primary(&app, 'n');
-	qbed_ux_test::press_primary(&app, 'n');
+	app.press("primary+n");
+	app.press("primary+n");
 	test::eq(ws.get(&app)!!.tabs.len(), 3);
 	test::eq(ws.get(&app)!!.active, 2);
 
-	qbed_ux_test::press_primary(&app, ']', shift: true);
+	app.press("primary+shift+]");
 	test::eq(ws.get(&app)!!.active, 0);
 
-	qbed_ux_test::press_primary(&app, '[', shift: true);
+	app.press("primary+shift+[");
 	test::eq(ws.get(&app)!!.active, 2);
 }
 
@@ -205,18 +176,16 @@ fn void context_menu_shows_compact_zed_layout_with_formatted_shortcuts() {
 	WorkspaceHandle ws = qbed_ux_test::@open_ux_ws(&app, path: "demo.c3", text: "module demo;\n");
 
 	// Right-click inside the editor pane to open the drawn context menu.
-	app.pointer({ .kind = POINTER_DOWN, .x = 400, .y = 140, .button = qbui::RIGHT_BUTTON, .clicks = 1 });
-	app.pointer({ .kind = POINTER_UP, .x = 400, .y = 140, .button = qbui::RIGHT_BUTTON });
-	qbed_ux_test::@step(&app);
+	app.click(400, 140, qbui::RIGHT_BUTTON);
 
 	test::@check(app.menus.context_open);
-	Element* item = qbed_ux_test::find_text(app.root_tree(), "Go to Definition");
+	Element* item = qbui::find_text(app.root_tree(), "Go to Definition");
 	test::@check(item != null && item.parent != null && item.parent.parent != null);
 	// Compact popover has comfortable minimum width and formatted shortcut labels.
 	Element* menu_card = item.parent.parent;
 	test::@check(menu_card.rect.w >= 236f);
-	test::@check(qbed_ux_test::find_text(app.root_tree(), "F12") != null);
-	test::@check(qbed_ux_test::find_text(app.root_tree(), "Find…") != null);
+	test::@check(qbui::find_text(app.root_tree(), "F12") != null);
+	test::@check(qbui::find_text(app.root_tree(), "Find…") != null);
 }
 
 fn void toasts_report_saves_and_settings_errors_with_output_action() {
@@ -248,9 +217,9 @@ fn void toasts_report_saves_and_settings_errors_with_output_action() {
 		);
 		app.set_root(ws);
 		entity::Handle{kit::Editor} ed = ws.get(&app)!!.active_editor();
-		if (ed.generation) app.set_focus(ed.index, ed.generation);
-		qbed_ux_test::@step(&app);
-		qbed_ux_test::@step(&app);
+		if (ed.generation) app.focus(ed);
+		app.step(1000, 640);
+		app.step();
 
 		// Startup malformed themes.json shows a persistent ERROR toast with an "Output" action button.
 		kit::Toaster* toaster = ws.get(&app)!!.toaster.get(&app)!!;
@@ -258,24 +227,19 @@ fn void toasts_report_saves_and_settings_errors_with_output_action() {
 		test::eq(toaster.toasts[0].kind, kit::ToastKind.ERROR);
 		test::eq(toaster.toasts[0].title, "Settings error");
 		test::eq(toaster.toasts[0].duration, kit::TOAST_FOREVER);
-		Element* action_btn = qbed_ux_test::find_text(app.root_tree(), "Output");
+		Element* action_btn = qbui::find_text(app.root_tree(), "Output");
 		test::@check(action_btn != null, "settings error toast should show an Output action button");
 		test::@check(!qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_OUTPUT));
 
 		// Clicking the "Output" action opens the Output panel and dismisses the toast.
-		float ax = action_btn.rect.x + action_btn.rect.w / 2;
-		float ay = action_btn.rect.y + action_btn.rect.h / 2;
-		app.pointer({ .kind = POINTER_DOWN, .x = ax, .y = ay, .button = qbui::LEFT_BUTTON, .clicks = 1 });
-		app.pointer({ .kind = POINTER_UP, .x = ax, .y = ay, .button = qbui::LEFT_BUTTON });
-		qbed_ux_test::@step(&app);
+		app.click_element(action_btn);
 		test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_OUTPUT));
 		test::@check(toaster.toasts[0].dismissed);
 
 		// Saving a file pushes a SUCCESS toast showing the file name.
-		app.set_focus(ed.index, ed.generation);
-		app.text({ .kind = TEXT, .text = "!" });
-		qbed_ux_test::@step(&app);
-		qbed_ux_test::press_primary(&app, 's');
+		app.focus(ed);
+		app.type_text("!");
+		app.press("primary+s");
 		test::@check(toaster.toasts.len() >= 1);
 		kit::Toast* latest = toaster.toasts[^1];
 		test::eq(latest.kind, kit::ToastKind.SUCCESS);
@@ -301,7 +265,7 @@ fn void headless_skins_render_compact_title_bar_file_tree_and_command_palette() 
 		}
 		WorkspaceHandle ws = qbed::create_workspace(&app, root_dir: root, enable_lsp: false);
 		app.set_root(ws);
-		qbed_ux_test::@step(&app);
+		app.step(1000, 640);
 
 		// Custom file tree skin renders compact 22px rows.
 		test::eq_approx(ws.get(&app)!!.tree.get(&app)!!.row_height, qbed::WORKSPACE_FILE_TREE_ROW_HEIGHT, places: 2);
@@ -309,26 +273,23 @@ fn void headless_skins_render_compact_title_bar_file_tree_and_command_palette() 
 		// Headless title bar keeps the center draggable while offering clickable Quick Open on the right.
 		test::eq(app.window_area(500, 16), WindowArea.DRAG);
 		String expected_chord = kit::format_chord("primary+p", tmem);
-		Element* search_btn = qbed_ux_test::find_text(app.root_tree(), expected_chord);
+		Element* search_btn = qbui::find_text(app.root_tree(), expected_chord);
 		test::@check(search_btn != null && search_btn.rect.y < kit::TITLE_BAR_HEIGHT);
 		float bx = search_btn.rect.x + search_btn.rect.w / 2;
 		float by = search_btn.rect.y + search_btn.rect.h / 2;
 		test::eq(app.window_area(bx, by), WindowArea.NORMAL);
-		app.pointer({ .kind = POINTER_DOWN, .x = bx, .y = by, .button = qbui::LEFT_BUTTON, .clicks = 1 });
-		app.pointer({ .kind = POINTER_UP, .x = bx, .y = by, .button = qbui::LEFT_BUTTON });
-		qbed_ux_test::@step(&app);
+		app.click_element(search_btn);
 		test::@check(ws.get(&app)!!.palette.get(&app)!!.open);
 		test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.FILES);
 
 		// Custom palette skin renders compact 26px rows with fuzzy match highlighting.
-		app.text({ .kind = TEXT, .text = "hl" });
-		qbed_ux_test::@step(&app);
+		app.type_text("hl");
 		test::eq_approx(
 			ws.get(&app)!!.palette.get(&app)!!.look.row_height,
 			qbed::WORKSPACE_PALETTE_ROW_HEIGHT,
 			places: 2
 		);
-		qbed_ux_test::press_key(&app, ENTER);
+		app.press("enter");
 		test::eq(qbed::file_name(ws.get(&app)!!.active_path()), "hello.c3");
 	};
 }

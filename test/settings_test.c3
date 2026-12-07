@@ -1,5 +1,5 @@
 module qbed_settings_test;
-import qbed, qbui, qbui::entity, qbui::kit, std::os::env, std::time;
+import qbed, qbui, qbui::entity, qbui::kit, std::time;
 
 alias WorkspaceHandle = entity::Handle{qbed::Workspace};
 
@@ -11,14 +11,6 @@ const String[*] SETTINGS_TEST_FONTS = {
 	"Consolas",
 	"Segoe UI"
 };
-
-macro void @step(App* app) {
-	app.frame();
-	@pool() {
-		Element* root = app.root_tree();
-		if (root) qbui::layout(root, 1000, 640, tmem, &app.fonts);
-	};
-}
 
 macro WorkspaceHandle @open_settings_ws(
 	App* app,
@@ -45,29 +37,9 @@ macro WorkspaceHandle @open_settings_ws(
 	app.follow_system_theme(w.settings.light_theme, w.settings.dark_theme);
 	app.set_root(ws);
 	entity::Handle{kit::Editor} ed = w.active_editor();
-	if (ed.generation) app.set_focus(ed.index, ed.generation);
-	@step(app);
+	if (ed.generation) app.focus(ed);
+	app.step(1000, 640);
 	return ws;
-}
-
-macro void press_key(App* app, Key key, Modifiers mods = { }) {
-	app.key({ .kind = KEY_DOWN, .key = key, .mods = mods });
-	app.key({ .kind = KEY_UP, .key = key, .mods = mods });
-	@step(app);
-}
-
-macro void press_primary(App* app, char ch, bool shift = false) {
-	press_key(app, (Key)ch, { .cmd = env::DARWIN, .ctrl = !env::DARWIN, .shift = shift });
-}
-
-fn Element* find_line_element(Element* e, String target) {
-	if (!e) return null;
-	if (e.text == target) return e;
-	for (Element* c = e.first_child; c; c = c.next) {
-		Element* found = find_line_element(c, target);
-		if (found) return found;
-	}
-	return null;
 }
 
 fn Color run_color_at(TextRun[] runs, sz offset) {
@@ -284,32 +256,31 @@ fn void workspace_loads_custom_themes_and_keymap_and_reloads_on_external_change(
 		// Loaded custom dark theme and syntax keyword color apply immediately.
 		test::eq(app.theme.background, (Color) { 0x11, 0x13, 0x18, 255 });
 		test::eq(app.theme.primary, (Color) { 0xe0, 0x6c, 0x75, 255 });
-		Element* code_line = qbed_settings_test::find_line_element(app.root_tree(), "fn void main() {}");
+		Element* code_line = qbui::find_text(app.root_tree(), "fn void main() {}");
 		test::@check(code_line != null);
 		test::eq(qbed_settings_test::run_color_at(code_line.runs, 0), (Color) { 0xff, 0x79, 0xc6, 255 });
 
 		// Custom keymap: primary+b no longer toggles sidebar, primary+l does.
 		test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
-		qbed_settings_test::press_primary(&app, 'b');
+		app.press("primary+b");
 		test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
-		qbed_settings_test::press_primary(&app, 'l');
+		app.press("primary+l");
 		test::@check(!qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 
 		// Custom editor command rebind: primary+u runs Undo, primary+z does not.
-		app.text({ .kind = TEXT, .text = "X" });
-		qbed_settings_test::@step(&app);
+		app.type_text("X");
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "Xfn void main() {}\n");
-		qbed_settings_test::press_primary(&app, 'z');
+		app.press("primary+z");
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "Xfn void main() {}\n");
-		qbed_settings_test::press_primary(&app, 'u');
+		app.press("primary+u");
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "fn void main() {}\n");
 
 		// Custom editor binding: alt+d deletes the word right of the caret ("fn").
-		qbed_settings_test::press_key(&app, (Key)'d', { .alt = true });
+		app.press("alt+d");
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), " void main() {}\n");
 
 		// Command palette reflects the custom shortcut for Toggle Sidebar.
-		qbed_settings_test::press_primary(&app, 'p', shift: true);
+		app.press("primary+shift+p");
 		kit::CommandPalette* pal = ws.get(&app)!!.palette.get(&app)!!;
 		bool found_sidebar = false;
 		foreach (item : pal.items) {
@@ -319,7 +290,7 @@ fn void workspace_loads_custom_themes_and_keymap_and_reloads_on_external_change(
 			}
 		}
 		test::@check(found_sidebar);
-		qbed_settings_test::press_key(&app, ESCAPE);
+		app.press("escape");
 
 		// External edit to themes.json reloads automatically via the config-folder file watch.
 		test::@check((ulong)ws.get(&app)!!.settings_watch != 0);
@@ -327,7 +298,7 @@ fn void workspace_loads_custom_themes_and_keymap_and_reloads_on_external_change(
 		Color expected_primary = { 0x98, 0xc3, 0x79, 255 };
 		for (int i = 0; i < 200 && app.theme.primary != expected_primary; i++) {
 			thread::sleep_ms(20);
-			if (app.needs_frame()) qbed_settings_test::@step(&app);
+			if (app.needs_frame()) app.step();
 		}
 		test::eq(app.theme.primary, expected_primary);
 		test::eq(app.theme.background, qbed::DARK_THEME.background);
@@ -338,7 +309,7 @@ fn void workspace_loads_custom_themes_and_keymap_and_reloads_on_external_change(
 		file::save(themes_path, `{ broken`)!!;
 		for (int i = 0; i < 200 && !ws.get(&app)!!.status_error; i++) {
 			thread::sleep_ms(20);
-			if (app.needs_frame()) qbed_settings_test::@step(&app);
+			if (app.needs_frame()) app.step();
 		}
 		test::eq(app.theme.primary, qbed::DARK_THEME.primary);
 		test::@check(ws.get(&app)!!.status_error);
@@ -357,9 +328,10 @@ fn void open_settings_file_creates_defaults_and_saving_it_reloads_immediately() 
 		defer app.free();
 		WorkspaceHandle ws = qbed_settings_test::@open_settings_ws(&app, cfg, path: "note.txt", text: "hi\n");
 
-		Cx cx = { .app = &app, .entity = ws.index };
-		ws.get(&app)!!.open_settings_file(&cx, qbed::THEMES_FILE_NAME);
-		qbed_settings_test::@step(&app);
+		ws.@update(&app ; cx, w) {
+			w.open_settings_file(cx, qbed::THEMES_FILE_NAME);
+		};
+		app.step();
 
 		path::Path expected = cfg.tappend(qbed::THEMES_FILE_NAME)!!;
 		test::@check(file::exists(expected));
@@ -369,8 +341,8 @@ fn void open_settings_file_creates_defaults_and_saving_it_reloads_immediately() 
 		ws.get(&app)!!.active_editor().@change(&app ; kit::Editor* ed) {
 			ed.set_text(`{ "dark": { "primary": "#d19a66" } }`);
 		};
-		qbed_settings_test::@step(&app);
-		qbed_settings_test::press_primary(&app, 's');
+		app.step();
+		app.press("primary+s");
 
 		test::eq(app.theme.primary, (Color) { 0xd1, 0x9a, 0x66, 255 });
 		test::eq(ws.get(&app)!!.status, "Settings reloaded");
@@ -390,26 +362,27 @@ fn void settings_modal_opens_switches_tabs_and_closes_on_escape() {
 		WorkspaceHandle ws = qbed_settings_test::@open_settings_ws(&app, cfg, path: "demo.c3", text: "module demo;\n");
 
 		// Cmd/Ctrl+, opens the Settings modal on the Appearance tab.
-		qbed_settings_test::press_primary(&app, ',');
+		app.press("primary+,");
 		test::@check(ws.get(&app)!!.settings_open);
 		test::eq(ws.get(&app)!!.settings_tab, (usz)0);
-		test::@check(qbed_settings_test::find_line_element(app.root_tree(), "Settings") != null);
-		test::@check(qbed_settings_test::find_line_element(app.root_tree(), "Theme Mode") != null);
+		test::@check(qbui::find_text(app.root_tree(), "Settings") != null);
+		test::@check(qbui::find_text(app.root_tree(), "Theme Mode") != null);
 
 		// Switching to Keymap and Files tabs renders each section cleanly.
-		Cx cx = { .app = &app, .entity = ws.index };
-		ws.get(&app)!!.select_settings_tab(&cx, 1);
-		(void)ws.notify(&app);
-		qbed_settings_test::@step(&app);
-		test::@check(qbed_settings_test::find_line_element(app.root_tree(), "toggle_sidebar") != null);
+		ws.@update(&app ; cx, w) {
+			w.select_settings_tab(cx, 1);
+		};
+		app.step();
+		test::@check(qbui::find_text(app.root_tree(), "toggle_sidebar") != null);
 
-		ws.get(&app)!!.select_settings_tab(&cx, 2);
-		(void)ws.notify(&app);
-		qbed_settings_test::@step(&app);
-		test::@check(qbed_settings_test::find_line_element(app.root_tree(), "Configuration Folder") != null);
+		ws.@update(&app ; cx, w) {
+			w.select_settings_tab(cx, 2);
+		};
+		app.step();
+		test::@check(qbui::find_text(app.root_tree(), "Configuration Folder") != null);
 
 		// Escape closes the modal and returns focus cleanly.
-		qbed_settings_test::press_key(&app, ESCAPE);
+		app.press("escape");
 		test::@check(!ws.get(&app)!!.settings_open);
 	};
 }
@@ -477,11 +450,11 @@ fn void selecting_theme_preset_in_workspace_applies_live_and_persists() {
 		defer app.free();
 		WorkspaceHandle ws = qbed_settings_test::@open_settings_ws(&app, cfg, path: "demo.c3", text: "module demo;\n");
 
-		Cx cx = { .app = &app, .entity = ws.index };
 		// Select Tokyo Night (index 2).
-		ws.get(&app)!!.select_theme_preset(&cx, 2);
-		(void)ws.notify(&app);
-		qbed_settings_test::@step(&app);
+		ws.@update(&app ; cx, w) {
+			w.select_theme_preset(cx, 2);
+		};
+		app.step();
 
 		qbed::ThemePreset tokyo = qbed::find_theme_preset("tokyo_night")!!;
 		test::eq(ws.get(&app)!!.settings.theme_preset, "tokyo_night");
@@ -497,9 +470,10 @@ fn void selecting_theme_preset_in_workspace_applies_live_and_persists() {
 		// When a user has custom overrides in themes.json, clicking a preset does not overwrite them.
 		String custom = `{ "preset": "tokyo_night", "dark": { "primary": "#123456" } }`;
 		file::save(themes_path, custom)!!;
-		ws.get(&app)!!.select_theme_preset(&cx, 4); // Nord
-		(void)ws.notify(&app);
-		qbed_settings_test::@step(&app);
+		ws.@update(&app ; cx, w) {
+			w.select_theme_preset(cx, 4); // Nord
+		};
+		app.step();
 		test::eq(ws.get(&app)!!.settings.theme_preset, "nord");
 		test::eq((String)file::load(tmem, themes_path)!!, custom);
 	};
