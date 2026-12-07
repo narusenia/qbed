@@ -24,33 +24,6 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 
 ## Open
 
-### kit::Dock panels cannot be hidden or collapsed
-
-- Step: 6
-- Tried: Keeping qbed's keyboard panel toggles (`Cmd/Ctrl+B` for the Files sidebar and `Cmd/Ctrl+J` for the bottom Problems/Output panel) hiding/collapsing a panel completely the way `kit::Split.collapsed` did.
-- Got: `kit::Dock` (`qbui_kit` `src/headless/dock.c3`) has no hidden or collapsed state on panels or groups (`DockPanel` only tracks `id`, `title`, `group` and `order`), and `Dock.load` re-inserts any registered panel missing from the JSON layout into the first group. Every registered panel always appears as a tab in some group's tab strip.
-- Expected: Hide/collapse support on `kit::Dock` panels or groups (persisted in `Dock.save` / `Dock.load`) so keyboard toggles and hide buttons can close a panel and restore it to its previous split/group.
-- Smallest code: `qbui_kit` `src/headless/dock.c3:27-32, 497-503` and `src/dock_layout.c3` (`dock_toggle_files`, `dock_toggle_bottom`).
-- Workaround in qbed: `shortcut:` comments in `src/dock_layout.c3` (`dock_toggle_files` and `dock_toggle_bottom` park panels into the Editor group via `dock.move(..., MIDDLE)` while keeping Editor shown, and split them back out on the next toggle).
-
-### kit::Dock always renders a tab strip on every group (no chrome-less center panel)
-
-- Step: 6
-- Tried: Placing qbed's editor area (which already renders `kit::@tab_strip` for open files) inside `kit::Dock` alongside `Files`, `Problems` and `Output` without showing a redundant `"Editor"` dock tab bar above the document tabs.
-- Got: `headless::@dock` (`qbui_kit` `src/headless/dock.c3:284-295`) unconditionally renders `look.strip` with a draggable tab for every group. This stacks an `"Editor"` dock tab strip directly on top of qbed's document tab strip (`main.c3`, `+`), misaligns the left `Files` strip against the document tabs, and lets tool panels merge into the editor group via the `MIDDLE` drop zone.
-- Expected: Support for a central / strip-less panel on `kit::Dock` (for example a `center` or `no_strip` flag on `DockPanel`) that omits the dock tab strip when alone in its group, is not dragged away as a tool tab, and accepts edge splits (`LEFT`/`RIGHT`/`TOP`/`BOTTOM`) without `MIDDLE` tab-merging.
-- Smallest code: `qbui_kit` `src/headless/dock.c3:284-299` and `src/dock_layout.c3` (`DOCK_PANELS` / `PANEL_EDITOR`).
-- Workaround in qbed: `shortcut:` comment in `src/dock_layout.c3` (`PANEL_EDITOR` is registered as a normal dock panel with title `"Editor"`, rendering `kit::@tab_strip` below the dock strip).
-
-### kit::Dock tab styling lacks active/inactive title styles and tab chrome
-
-- Step: 6
-- Tried: Matching `kit::Dock`'s panel tab strip to `kit::@tab_strip` and qbed's Zed-like look (muted inactive tab titles, crisp bottom border under the strip, vertical tab dividers, active tab accent indicator, and optional panel icons or diagnostic count badges).
-- Got: `DockLook` (`qbui_kit` `src/headless/dock.c3:75-84, 284-295`) has only one `Style title` shared by both shown and inactive tabs (so inactive tabs like `Output` cannot use `t.muted` while the active tab uses `t.text`), draws no border below the strip or between tabs, and hardcodes `cx.text(d.panels[i].title, look.title)` with no per-tab chrome or custom tab-label hook.
-- Expected: Separate active/inactive title styles (`title` and `shown_title`) in `DockLook`, strip bottom border / active tab indicator consistent with `kit::@tab_strip`, and optionally a tab-label hook or icon/badge fields on `DockPanel`.
-- Smallest code: `qbui_kit` `src/headless/dock.c3:75-84, 284-295`, `qbui_kit` `src/dock.c3:18-38`, and `src/workspace.c3` (`Workspace.render`).
-- Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (uses default `kit::@dock` look as-is).
-
 ### kit::Dock cannot host dynamic, closable document tabs
 
 - Step: 6
@@ -60,7 +33,46 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 - Smallest code: `qbui_kit` `src/headless/dock.c3:27-32, 102-108, 284-295` and `src/workspace.c3` (`render_editor_pane` / `render_tab_bar`).
 - Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (`render_editor_pane` keeps open files in a single `kit::@tab_strip` inside the static `"editor"` dock panel).
 
+### CommandPalette.open_items drops PaletteItem.icon
+
+- Step: 6b
+- Tried: Passing `kit::PaletteItem`s with `.icon = kit::file_icon(f.rel_path)` (and command icons) into `kit::CommandPalette.open_items`.
+- Got: `CommandPalette.open_items` (`qbui_kit` `src/command_palette.c3:105-115`) copies `label`, `detail`, `shortcut`, `search_text`, and `disabled` into `self.items`, but omits `.icon = item.icon`, leaving every stored item with a zero `Icon` even though `render_palette_label` (`src/command_palette.c3:383`) renders `item.icon`.
+- Expected: `CommandPalette.open_items` copies `.icon = item.icon` into each stored `PaletteItem`.
+- Smallest code: `qbui_kit` `src/command_palette.c3:105-115` and `src/workspace.c3` (`open_file_search`, `open_command_palette`).
+- Workaround in qbed: `shortcut:` comments in `src/workspace.c3` (`open_command_palette` and `open_file_search` copy `item.icon` onto `pal.items[i].icon` right after `pal.open_items`).
+
 ## Fixed
+
+### kit::Dock panels cannot be hidden or collapsed
+
+- Step: 6
+- Tried: Keeping qbed's keyboard panel toggles (`Cmd/Ctrl+B` for the Files sidebar and `Cmd/Ctrl+J` for the bottom Problems/Output panel) hiding/collapsing a panel completely the way `kit::Split.collapsed` did.
+- Got: `kit::Dock` (`qbui_kit` `src/headless/dock.c3`) had no hidden or collapsed state on panels or groups (`DockPanel` only tracked `id`, `title`, `group` and `order`), and `Dock.load` re-inserted any registered panel missing from the JSON layout into the first group.
+- Expected: Hide/collapse support on `kit::Dock` panels or groups (persisted in `Dock.save` / `Dock.load`) so keyboard toggles and hide buttons can close a panel and restore it to its previous split/group.
+- Smallest code: `src/dock_layout.c3` (`make_dock`, `dock_panel_showing`, `dock_toggle_panel`) and `src/workspace.c3` (`build_menu_group`).
+- Workaround in qbed: removed (`dock_toggle_files`, `dock_toggle_bottom`, `dock_split_files_left`, `dock_panel_separate`, `dock_bottom_open` deleted; menus and Zed-style status bar icon buttons wire `cx.on_click(self.dock, &kit::Dock.toggle, panel)` and dock helpers use `dock.set_hidden` / `dock.showing`).
+- Fixed in qbui e044083 (with sheets and resizable pinned columns in a24950b, e75e52b, e0ab656 on `feat/dock-tool-stripes`): `Dock.set_hidden`, `Dock.showing`, `Dock.toggle`, `LEFT`/`RIGHT` tool stripes, and `sheet: true` floating/pinned panels persisted in `Dock.save` / `Dock.load`.
+
+### kit::Dock always renders a tab strip on every group (no chrome-less center panel)
+
+- Step: 6
+- Tried: Placing qbed's editor area (which already renders `kit::@tab_strip` for open files) inside `kit::Dock` alongside `Files`, `Problems` and `Output` without showing a redundant `"Editor"` dock tab bar above the document tabs.
+- Got: `headless::@dock` unconditionally rendered `look.strip` with a draggable tab for every group, stacking an `"Editor"` dock tab strip directly on top of qbed's document tab strip.
+- Expected: Support for a central / strip-less panel on `kit::Dock` that omits the dock tab strip when alone in its group, is not dragged away as a tool tab, and accepts edge splits without `MIDDLE` tab-merging.
+- Smallest code: `src/dock_layout.c3` (`make_dock` calling `dock.add_center(PANEL_EDITOR)`).
+- Workaround in qbed: removed (`DOCK_PANELS` deleted; `make_dock` registers `PANEL_EDITOR` via `dock.add_center`).
+- Fixed in qbui e044083 (`feat/dock-tool-stripes`): `dock.add_center(id)` registers a center panel with no dock tab when alone, never dragged or hidden, and rejecting `MIDDLE` drops.
+
+### kit::Dock tab styling lacks active/inactive title styles and tab chrome
+
+- Step: 6
+- Tried: Matching `kit::Dock`'s panel tab strip to `kit::@tab_strip` and qbed's Zed-like look (muted inactive tab titles, crisp bottom border under the strip, vertical tab dividers, active tab accent indicator, and panel icons).
+- Got: `DockLook` had only one `Style title` shared by both shown and inactive tabs, drew no border below the strip or between tabs, and had no tab icon support.
+- Expected: Separate active/inactive title styles (`title` and `shown_title`) in `DockLook`, strip bottom border / active tab indicator consistent with `kit::@tab_strip`, and per-tab icons.
+- Smallest code: `qbui_kit` `src/dock.c3` (`dock_look`) and `src/workspace.c3` (`Workspace.render`).
+- Workaround in qbed: removed (`shortcut:` comment in `src/workspace.c3` deleted; `kit::@dock` now draws `kit::dock_look` matching `kit::@tab_strip`).
+- Fixed in qbui a7bc625 and e044083 (`feat/icon-buttons`, `feat/dock-tool-stripes`): `DockLook` now has `shown_title`, `title`, `marker`, `rule`, `divider`, and per-panel `icon`.
 
 ### App.free joins background tasks before freeing entities
 
