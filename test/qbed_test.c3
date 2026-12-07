@@ -541,13 +541,21 @@ fn void primary_b_toggles_sidebar_panel() {
 	App app;
 	defer app.free();
 	WorkspaceHandle ws = @open_workspace(&app, text: "hello");
+	entity::Handle{kit::Editor} ed = ws.get(&app)!!.active_editor();
 	test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
+	test::@check(app.focused(ed));
 
 	press_primary(&app, 'b');
 	test::@check(!qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
+	test::@check(app.focused(ed));
+	type_text(&app, "!");
+	@pool() {
+		test::eq(ed.get(&app)!!.text(tmem), "!hello");
+	};
 
 	press_primary(&app, 'b');
 	test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
+	test::@check(app.focused(ed));
 }
 
 fn void workspace_opens_qbed_repo_and_moves_between_source_files() {

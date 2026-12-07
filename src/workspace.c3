@@ -86,7 +86,6 @@ struct Workspace {
 	int last_dock_active; // last `dock.active` observed so clicks/drags on dock document tabs sync `active`
 	bool watch_settings;
 	WatchId settings_watch;
-	ulong layout_focus_sig; // detects dock/inline-bar layout shifts so focused editors keep focus
 	PaletteMode palette_mode;
 	List{CommandId} palette_commands; // parallels items shown in COMMANDS mode
 	List{WorkspaceFile} palette_files; // parallels items shown in FILES mode
@@ -646,11 +645,11 @@ fn void Workspace.edit(&self, Cx* cx, kit::EditorAction action) {
 		forward_edit_to_text_field(self.palette.get(cx)!!.input, cx, action);
 		return;
 	}
-	if (self.find_open && is_text_field_focused(cx, self.find_input)) {
+	if (self.find_open && cx.focused(self.find_input)) {
 		forward_edit_to_text_field(self.find_input, cx, action);
 		return;
 	}
-	if (self.goto_open && is_text_field_focused(cx, self.goto_input)) {
+	if (self.goto_open && cx.focused(self.goto_input)) {
 		forward_edit_to_text_field(self.goto_input, cx, action);
 		return;
 	}
@@ -1203,12 +1202,6 @@ fn void Workspace.render(&self, Cx* cx) {
 	cx.set_edited(any_modified);
 	cx.guard_close(any_modified ? cx.on_click(&Workspace.ask_close) : (On) { });
 
-	ulong focus_sig = workspace_layout_focus_sig(self, dock);
-	if (self.layout_focus_sig && self.layout_focus_sig != focus_sig && cx.app.window.focus_generation) {
-		// shortcut: qbui gap Focused element loses focus when Dock or sibling layout changes, remove when qbui has it
-		cx.app.window.focus_key = 0;
-	}
-	self.layout_focus_sig = focus_sig;
 	bool pal_open = self.palette_open(cx);
 	set_menus(self, cx, t, dock, active != null, pal_open);
 	kit::on_dock_close(cx, self.dock, cx.on_click(&Workspace.dock_close_document));
@@ -1595,11 +1588,6 @@ fn void restore_editor_focus(Workspace* self, Cx* cx) @private {
 	if (self.active >= 0) cx.focus(self.tabs[self.active].editor);
 }
 
-fn bool is_text_field_focused(Cx* cx, entity::Handle{kit::TextField} field) @private {
-	return cx.app.window.focus_generation != 0 && cx.app.window.focus_index == field.index
-		&& cx.app.window.focus_generation == field.generation;
-}
-
 fn void forward_edit_to_text_field(entity::Handle{kit::TextField} input, Cx* cx, kit::EditorAction action) @private {
 	kit::TextAction text_action;
 	switch (action) {
@@ -1677,17 +1665,6 @@ fn bool matches_command_chord(Settings* settings, CommandId id, KeyEvent event) 
 	if (!keys.len) return false;
 	if (try c = qbui::chord(keys)) return c.matches(event);
 	return false;
-}
-
-fn ulong workspace_layout_focus_sig(Workspace* self, kit::Dock* dock) @private {
-	ulong sig = 1;
-	foreach (i, p : dock.panels) {
-		sig = (sig * 31) ^ (ulong)(p.hidden ? 1 : 2) ^ ((ulong)(p.group + 1) << 4) ^ ((ulong)(i + 1) << 12);
-	}
-	sig = (sig * 31) ^ (ulong)(dock.root + 1);
-	if (self.find_open) sig ^= 0x100000;
-	if (self.goto_open) sig ^= 0x200000;
-	return sig;
 }
 
 fn void set_menus(Workspace* self, Cx* cx, Theme* t, kit::Dock* dock, bool has_tab, bool pal_open) @private {

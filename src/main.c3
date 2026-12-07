@@ -105,7 +105,7 @@ fn int main(String[] args) {
 		if (catch app.open_window(opts, ws)) return 1;
 	};
 	entity::Handle{kit::Editor} ed = ws.get(&app)!!.active_editor();
-	if (ed.generation) app.set_focus(ed.index, ed.generation);
+	if (ed.generation) app.focus(ed);
 	app.run();
 	if (try w = ws.get(&app)) {
 		if (try d = w.dock.get(&app)) (void)save_dock_layout(d);
