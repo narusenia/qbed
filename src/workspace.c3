@@ -1,7 +1,7 @@
 // Multi-tab workspace view: custom title bar, dockable panels (files, editor, problems, output), tab strip,
 // code editors, menus, status bar, and unsaved-changes confirmation.
 module qbed;
-import kit_candidates::lsp, qbed::logging, qbed::syntax, qbui, qbui::kit, qbui::kit::headless, qbui::entity, rope, std::collections::list, std::io::file, std::io::path, std::os::env;
+import qbui::kit::lsp, qbed::logging, qbed::syntax, qbui, qbui::kit, qbui::kit::headless, qbui::entity, rope, std::collections::list, std::io::file, std::io::path, std::os::env;
 
 <* Height of the top tab strip and dock panel tab strips, in logical pixels. *>
 const float TAB_BAR_HEIGHT = DOCK_TAB_HEIGHT;

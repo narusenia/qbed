@@ -1,7 +1,7 @@
 // C3 language server (ccu-lsp) session for Workspace: lifecycle, document sync, diagnostics,
 // app-supplied editor completion, go to definition, and editor hover.
 module qbed;
-import kit_candidates::lsp, qbed::logging, qbed::syntax, qbui, qbui::entity, qbui::kit, rope, std::collections::list, std::collections::map, std::io::file, std::io::path, std::math, std::os::env, std::sort, std::time;
+import qbui::kit::lsp, qbed::logging, qbed::syntax, qbui, qbui::entity, qbui::kit, rope, std::collections::list, std::collections::map, std::io::file, std::io::path, std::math, std::os::env, std::sort, std::time;
 
 <* Debounce delay before sending `textDocument/didChange` after typing. *>
 const Duration LSP_SYNC_DEBOUNCE = qbui::ms(150);

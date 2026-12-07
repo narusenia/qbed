@@ -20,4 +20,4 @@ qbed stays a local repository until every step below is done; then it is publish
 ## Notes
 
 - Languages: syntax colors for C3, Markdown, JSON and TOML; the language server for C3 only.
-- tree-sitter, its grammars and the language server client live in qbed, not in qbui.
+- tree-sitter and its grammars live in qbed; the language server client is in `qbui::kit::lsp`.

@@ -1,5 +1,5 @@
 module qbed_dock_test;
-import kit_candidates::lsp, qbed, qbui, qbui::entity, qbui::kit, qbui::kit::headless, std::os::env, std::time;
+import qbui::kit::lsp, qbed, qbui, qbui::entity, qbui::kit, qbui::kit::headless, std::os::env, std::time;
 
 alias WorkspaceHandle = entity::Handle{qbed::Workspace};
 
@@ -83,7 +83,7 @@ fn Element* find_status_bar_icon_at_x(Element* e, float min_x, float max_x, floa
 }
 
 module qbed_dock_test @test;
-import kit_candidates::lsp, qbed, qbui, qbui::entity, qbui::kit, qbui::kit::headless, std::io::file, std::io::path;
+import qbui::kit::lsp, qbed, qbui, qbui::entity, qbui::kit, qbui::kit::headless, std::io::file, std::io::path;
 
 fn void default_dock_layout_places_files_center_editor_and_hidden_bottom_panels() {
 	kit::Dock d = qbed::make_dock();

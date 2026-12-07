@@ -1,5 +1,5 @@
 module qbed_lsp_test;
-import kit_candidates::lsp, qbed, qbui, qbui::entity, qbui::kit, rope, std::io::file, std::io::path, std::os::env, std::thread, std::time;
+import qbui::kit::lsp, qbed, qbui, qbui::entity, qbui::kit, rope, std::io::file, std::io::path, std::os::env, std::thread, std::time;
 
 alias WorkspaceHandle = entity::Handle{qbed::Workspace};
 
@@ -99,7 +99,7 @@ fn Element* find_gutter_icon_on_row(Element* e, Element* line_number, float row_
 }
 
 module qbed_lsp_test @test;
-import kit_candidates::lsp, qbed, qbui, qbui::entity, qbui::kit, rope, std::io::file, std::io::path, std::os::env, std::thread, std::time;
+import qbui::kit::lsp, qbed, qbui, qbui::entity, qbui::kit, rope, std::io::file, std::io::path, std::os::env, std::thread, std::time;
 
 fn void completion_kind_icons_map_lsp_symbol_kinds() {
 	test::eq(qbed::completion_kind_icon(3).svg, qbui::icon(Lucide.SQUARE_FUNCTION).svg);

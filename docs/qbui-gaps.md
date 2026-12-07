@@ -19,8 +19,7 @@ Each entry:
 
 Parts written in qbed for the kit: `<file>` — what it does, its API, its tests.
 
-- `src/kit_candidates/jsonrpc.c3` — incremental `Content-Length` framing decoder (`FrameReader.init`/`feed`/`next_frame`/`free`), message encoder (`frame_message`), and JSON string escaping (`append_json_string`); takes no qbed types; tests in `test/jsonrpc_test.c3` (5 tests).
-- `src/kit_candidates/lsp_client.c3` — generic Language Server Protocol client over stdio (`LspClient`, `start`, `stop`, `read_next_frame`, `process_frame`, `did_open`/`did_change`/`did_save`/`did_close`, `request_completion`/`request_definition`/`request_hover`, `path_to_uri`/`uri_to_path`, `utf16_col_to_byte`/`byte_to_utf16_col`, and JSON-RPC builders/decoders for diagnostics, completion, definition and hover); takes no qbed types; tests in `test/lsp_client_test.c3` (4 tests, including live `ccu-lsp`).
+None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui `ee74df1`).
 
 ## Open
 
