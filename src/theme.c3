@@ -92,19 +92,18 @@ fn kit::TextLook completion_look(Theme* t) {
 }
 
 <*
- Quiet Zed-like splitter skin: blends with the sidebar surface at rest beside pane 1's 1px border while keeping the
- full 5px drag target, lighting up in the accent color on hover or drag.
+ Quiet Zed-like splitter skin: draws a crisp 1px divider centered inside the 5px resize grip, lighting up in the accent
+ color on hover or drag.
 *>
 fn void workspace_split_skin(kit::Split* self, Cx* cx) {
 	Theme* t = cx.theme();
-	// shortcut: qbui gap headless::@splitter cannot draw a 1px divider inside its 5px drag hit area, remove when qbui has it
-	headless::@splitter(
-		cx,
-		self,
-		{
-			.bg = t.surface,
-			.hover = { .bg = t.primary.alpha(128) },
-			.pressed = { .bg = t.primary },
+	Style grip = { .flex = self.vertical ? COLUMN : ROW, .justify = CENTER, .bg = t.surface };
+	headless::@splitter(cx, self, grip ; bool active) {
+		Color line = active ? t.primary : t.border;
+		if (self.vertical) {
+			cx.box({ .h = 1, .bg = line });
+		} else {
+			cx.box({ .w = 1, .bg = line });
 		}
-	);
+	};
 }

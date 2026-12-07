@@ -1,8 +1,8 @@
-module qbed_file_tree_test;
-import qbed, qbui, qbui::kit, qbui::entity, std::io::file, std::io::path;
+module kit_file_tree_test;
+import kit_candidates, qbui, qbui::kit, qbui::entity, std::io::file, std::io::path;
 
 struct TreeHost {
-	entity::Handle{qbed::FileTree} tree;
+	entity::Handle{kit_candidates::FileTree} tree;
 	String opened;
 	int opens;
 }
@@ -53,8 +53,18 @@ fn void click_tree_label(App* app, String label) {
 	tree_step(app);
 }
 
-module qbed_file_tree_test @test;
-import qbed, qbui, qbui::entity, std::io::file, std::io::path;
+module kit_file_tree_test @test;
+import kit_candidates, qbui, qbui::entity, std::io::file, std::io::path;
+
+fn void file_tree_icons_parse_cleanly_in_qbui() {
+	App app;
+	app.init(mem);
+	defer app.free();
+	foreach (icon : kit_candidates::FileTreeIcon::values) {
+		Icon parsed = app.icon(icon.svg)!!;
+		test::@check(parsed.id > 0);
+	}
+}
 
 fn void file_tree_sorts_directories_before_files_and_skips_git() {
 	@pool() {
@@ -70,7 +80,7 @@ fn void file_tree_sorts_directories_before_files_and_skips_git() {
 		file::save(root.tappend("A.c3")!!, "a")!!;
 		file::save(root.tappend(".DS_Store")!!, "junk")!!;
 
-		qbed::FileTree ft = qbed::file_tree(root);
+		kit_candidates::FileTree ft = kit_candidates::file_tree(root);
 		defer ft.free();
 
 		test::eq(ft.rows.len(), 4);
@@ -96,14 +106,13 @@ fn void file_tree_expands_and_collapses_nested_folders() {
 		file::save(root.tappend("src", "main.c3")!!, "main")!!;
 		file::save(root.tappend("src", "nested", "deep.c3")!!, "deep")!!;
 
-		qbed::FileTree ft = qbed::file_tree(root);
+		kit_candidates::FileTree ft = kit_candidates::file_tree(root);
 		defer ft.free();
 
 		test::eq(ft.rows.len(), 2);
 		test::eq(ft.rows[0].name, "src");
 		test::eq(ft.rows[1].name, "README.md");
 
-		// expand src
 		test::@check(ft.toggle(0));
 		test::eq(ft.rows.len(), 4);
 		test::@check(ft.rows[0].expanded);
@@ -114,16 +123,13 @@ fn void file_tree_expands_and_collapses_nested_folders() {
 		test::eq(ft.rows[3].name, "README.md");
 		test::eq(ft.rows[3].depth, 0);
 
-		// expand src/nested
 		test::@check(ft.toggle(1));
 		test::eq(ft.rows.len(), 5);
 		test::eq(ft.rows[2].name, "deep.c3");
 		test::eq(ft.rows[2].depth, 2);
 
-		// toggling a file returns false
 		test::@check(!ft.toggle(2));
 
-		// collapsing src removes both depth-1 and depth-2 descendants
 		test::@check(ft.toggle(0));
 		test::eq(ft.rows.len(), 2);
 		test::@check(!ft.rows[0].expanded);
@@ -154,23 +160,20 @@ fn void clicking_file_tree_rows_folds_folders_and_notifies_on_file_click() {
 		}) {
 			if (@ok(app.load_system_font(name))) break;
 		}
-		entity::Handle{qbed::FileTree} tree = entity::create(&app, qbed::file_tree(root));
+		entity::Handle{kit_candidates::FileTree} tree = entity::create(&app, kit_candidates::file_tree(root));
 		entity::Handle{TreeHost} host = entity::create(&app, (TreeHost) { .tree = tree });
 		app.set_root(host);
 		tree_step(&app);
 
-		// click folder to expand
 		click_tree_label(&app, "lib");
 		test::eq(tree.get(&app)!!.rows.len(), 2);
 		test::eq(host.get(&app)!!.opens, 0);
 
-		// click file to open
 		click_tree_label(&app, "util.c3");
 		test::eq(host.get(&app)!!.opens, 1);
 		test::eq(host.get(&app)!!.opened, (String)file_path);
 		test::eq(tree.get(&app)!!.active_path, (String)file_path);
 
-		// click folder again to fold
 		click_tree_label(&app, "lib");
 		test::eq(tree.get(&app)!!.rows.len(), 1);
 	};

@@ -1,5 +1,5 @@
 module qbed_test;
-import qbed, qbui, qbui::kit, qbui::entity, std::os::env, std::time;
+import qbed, kit_candidates, qbui, qbui::kit, qbui::entity, std::os::env, std::time;
 
 alias WorkspaceHandle = entity::Handle{qbed::Workspace};
 
@@ -64,7 +64,8 @@ fn Element* find_tab_text(Element* e, String target) {
 
 fn Element* find_tree_text(Element* e, String target) {
 	if (!e) return null;
-	if (e.text == target && e.rect.x < qbed::SIDEBAR_WIDTH && e.rect.y >= qbed::TAB_BAR_HEIGHT) return e;
+	if (e.text == target && e.rect.x < qbed::SIDEBAR_WIDTH
+		&& e.rect.y >= kit_candidates::TITLE_BAR_HEIGHT + qbed::TAB_BAR_HEIGHT) return e;
 	for (Element* c = e.first_child; c; c = c.next) {
 		Element* found = find_tree_text(c, target);
 		if (found) return found;
@@ -111,7 +112,7 @@ fn void click_tree_item(App* app, String label) {
 }
 
 module qbed_test @test;
-import qbed, qbui, qbui::kit, qbui::entity, std::io::file, std::io::path, std::time;
+import qbed, kit_candidates, qbui, qbui::kit, qbui::entity, std::io::file, std::io::path, std::time;
 
 fn void path_and_title_helpers_format_names_and_directories() {
 	test::eq(qbed::file_name(""), "untitled");
@@ -606,5 +607,35 @@ fn void middle_clicking_a_tab_closes_it_and_duplicate_names_show_parent_hint() {
 		click_element(&app, tab_label, qbui::MIDDLE_BUTTON);
 		test::eq(ws.get(&app)!!.tabs.len(), 1);
 		test::eq(ws.get(&app)!!.active_path(), (String)b);
+	};
+}
+
+fn void workspace_title_bar_shows_folder_and_file_and_open_folder_loads_sidebar() {
+	@pool() {
+		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step2_open_folder")!!;
+		if (path::exists(root)) (void)path::rmtree(root);
+		path::mkdir(root, recursive: true)!!;
+		defer (void)path::rmtree(root);
+
+		path::Path note = root.tappend("note.txt")!!;
+		file::save(note, "hello")!!;
+
+		App app;
+		defer app.free();
+		WorkspaceHandle ws = @open_workspace(&app);
+		test::@check(ws.get(&app)!!.sidebar.get(&app)!!.collapsed);
+
+		// opening a folder expands the sidebar and updates the custom title bar
+		Cx cx = { .app = &app, .entity = ws.index };
+		test::@check(ws.get(&app)!!.open_folder(&cx, root));
+		@step(&app);
+		test::@check(!ws.get(&app)!!.sidebar.get(&app)!!.collapsed);
+		test::eq(ws.get(&app)!!.root_dir, (String)root);
+		test::eq(app.window_area(500, 16), WindowArea.DRAG);
+
+		// clicking the file in the tree opens it and displays it in the title bar
+		click_tree_item(&app, "note.txt");
+		Element* bar_ws = find_text_element(app.root_tree(), "qbed_step2_open_folder");
+		test::@check(bar_ws != null && bar_ws.rect.y < kit_candidates::TITLE_BAR_HEIGHT);
 	};
 }

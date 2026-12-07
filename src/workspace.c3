@@ -1,10 +1,10 @@
-// Multi-tab workspace view: collapsible file tree sidebar, tab strip with modified marks and close buttons,
-// code editors, menus, status bar, and unsaved-changes confirmation.
+// Multi-tab workspace view: custom title bar, collapsible file tree sidebar, tab strip, code editors,
+// menus, status bar, and unsaved-changes confirmation.
 module qbed;
-import qbed::logging, qbui, qbui::kit, qbui::kit::headless, qbui::entity, rope, std::collections::list, std::io::file, std::io::path;
+import qbed::logging, kit_candidates, qbui, qbui::kit, qbui::entity, rope, std::collections::list, std::io::file, std::io::path, std::os::env;
 
-<* Height of the top tab strip and matching sidebar header, in logical pixels. *>
-const float TAB_BAR_HEIGHT = 32;
+<* Height of the top tab strip, custom title bar and matching sidebar header, in logical pixels. *>
+const float TAB_BAR_HEIGHT = kit_candidates::TAB_STRIP_HEIGHT;
 
 <* Default width of the left file tree sidebar, in logical pixels. *>
 const float SIDEBAR_WIDTH = 230;
@@ -29,7 +29,7 @@ struct Tab {
 	String path; // heap path on disk; empty when untitled
 }
 
-<* The main view of a qbed window: optional workspace folder, file tree sidebar, open tabs, menus and status bar. *>
+<* The main view of a qbed window: title bar, optional workspace folder, file tree sidebar, open tabs and status bar. *>
 struct Workspace {
 	List{Tab} tabs;
 	sz active; // index of the active tab in `tabs`, or -1 when no tabs are open
@@ -38,7 +38,7 @@ struct Workspace {
 	bool wrap; // line wrap setting shared by editors in this workspace
 	entity::Handle{kit::MenuBar} bar;
 	entity::Handle{kit::Split} sidebar;
-	entity::Handle{FileTree} tree;
+	entity::Handle{kit_candidates::FileTree} tree;
 	Scroll tab_scroll; // horizontal scroll for the tab strip
 	String root_dir; // heap path of the open workspace folder; empty when none
 	String status; // heap transient message for the status bar; empty when none
@@ -63,7 +63,7 @@ fn entity::Handle{Workspace} create_workspace(
 	split.skin = &workspace_split_skin;
 	split.collapsed = !root_dir.len;
 
-	FileTree ft = file_tree(root_dir);
+	kit_candidates::FileTree ft = kit_candidates::file_tree(root_dir);
 	if (path.len) ft.set_active(path);
 
 	Workspace ws = {
@@ -264,6 +264,39 @@ fn bool Workspace.write(&self, Cx* cx, bool ask) {
 	return write_tab(self, cx, self.active, ask);
 }
 
+<* Open a folder in the workspace sidebar, loading its top-level entries into the file tree; false on error. *>
+fn bool Workspace.open_folder(&self, Cx* cx, String dir) {
+	if (self.pending != NONE || !dir.len) return false;
+	bool ok = false;
+	@pool() {
+		String target = normalized_path(dir);
+		self.tree.@change(cx ; kit_candidates::FileTree* ft) {
+			ok = ft.load(target);
+			if (ok) ft.set_active(self.active_path());
+		};
+		if (!ok) {
+			self.set_status(string::tformat("Cannot open folder %s", file_name(target)), is_error: true);
+			return false;
+		}
+		replace_string(&self.root_dir, target);
+		self.sidebar.@change(cx ; kit::Split* s) {
+			s.collapsed = false;
+		};
+		self.set_status("");
+		logging::info("opened folder %s", target);
+	};
+	return true;
+}
+
+<* Choose a workspace folder from the system folder picker and open it in the sidebar. *>
+fn void Workspace.choose_folder(&self, Cx* cx) {
+	if (self.pending != NONE) return;
+	@pool() {
+		String[] paths = cx.choose_files({ .kind = FOLDER, .title = "Open Folder", .directory = self.root_dir }, tmem);
+		if (paths.len) (void)self.open_folder(cx, paths[0]);
+	};
+}
+
 <* Open one or more files from the system file dialog into tabs. *>
 fn void Workspace.open(&self, Cx* cx) {
 	if (self.pending != NONE) return;
@@ -423,7 +456,7 @@ fn void Workspace.context_menu(&self, Cx* cx) {
 	);
 }
 
-<* Render the workspace: menu bar, collapsible sidebar, tab strip, active editor, status bar and modal dialog. *>
+<* Render the workspace: title bar, menus, collapsible sidebar, tab strip, active editor, status bar and dialogs. *>
 fn void Workspace.render(&self, Cx* cx) {
 	Theme* t = cx.theme();
 	bool any_modified = false;
@@ -456,7 +489,15 @@ fn void Workspace.render(&self, Cx* cx) {
 	kit::on_change(cx, self.tree, cx.on_click(&Workspace.open_tree_selection));
 	if (active) kit::on_change(cx, active.editor, cx.on_click(&Workspace.editor_changed));
 
-	cx.@div({ .flex = COLUMN, .grow = 1, .bg = t.background }) {
+	Style root_style = {
+		.flex = COLUMN,
+		.grow = 1,
+		.bg = t.background,
+		.border = env::DARWIN ? 0 : 1,
+		.border_color = t.border,
+	};
+	cx.@div(root_style) {
+		render_title_bar(self, cx, active, active_modified);
 		cx.view(self.bar);
 		kit::@split(cx, self.sidebar ; int side) {
 			if (side == 0) {
@@ -482,6 +523,13 @@ fn Tab make_tab(Workspace* self, App* app, String path, String text) @private {
 		.editor = entity::create(app, code),
 		.path = path.len ? path.copy(mem) : (String) { },
 	};
+}
+
+fn void replace_string(String* dst, String src) @private {
+	if (dst.ptr == src.ptr && dst.len == src.len) return;
+	String copy = src.len ? src.copy(mem) : (String) { };
+	if (dst.ptr) dst.free(mem);
+	*dst = copy;
 }
 
 fn String normalized_path(String raw) @private {
@@ -521,7 +569,7 @@ fn bool can_reuse_empty_tab(Workspace* self, Cx* cx) @private {
 
 fn void sync_tree_active(Workspace* self, Cx* cx) @private {
 	String path = self.active_path();
-	self.tree.@change(cx ; FileTree* ft) {
+	self.tree.@change(cx ; kit_candidates::FileTree* ft) {
 		ft.set_active(path);
 	};
 }
@@ -609,13 +657,33 @@ fn String tab_parent_hint(Workspace* self, sz index) @private {
 	return "";
 }
 
+fn void render_title_bar(Workspace* self, Cx* cx, Tab* active, bool active_modified) @private {
+	String workspace_label = self.root_dir.len ? file_name(self.root_dir) : "qbed";
+	String document_label = active ? display_path(active.path, self.root_dir) : "";
+	// shortcut: qbui gap No window minimize or maximize API, remove when qbui has it
+	kit_candidates::title_bar(
+		cx,
+		kit_candidates::platform_title_bar_options(
+			workspace: workspace_label,
+			document: document_label,
+			modified: active_modified,
+			on_close: cx.on_click(&Workspace.request_close)
+		)
+	);
+}
+
 fn void set_menus(Workspace* self, Cx* cx, Theme* t, bool sidebar_open, bool has_tab) @private {
 	bool modal = self.pending != NONE;
 	bool no_edit = modal || !has_tab;
-	// shortcut: qbui gap FileDialog cannot choose a folder, add "Open Folder…" when qbui has it
 	MenuItem[] file = {
 		{ .label = "New File", .keys = "primary+n", .on = cx.on_click(&Workspace.new_file), .disabled = modal },
 		{ .label = "Open…", .keys = "primary+o", .on = cx.on_click(&Workspace.open), .disabled = modal },
+		{
+			.label = "Open Folder…",
+			.keys = "primary+shift+o",
+			.on = cx.on_click(&Workspace.choose_folder),
+			.disabled = modal,
+		},
 		{ },
 		{ .label = "Save", .keys = "primary+s", .on = cx.on_click(&Workspace.save), .disabled = no_edit },
 		{
@@ -735,19 +803,16 @@ fn void render_sidebar(Workspace* self, Cx* cx, Theme* t) @private {
 }
 
 fn void render_editor_pane(Workspace* self, Cx* cx, Theme* t, Tab* active, bool sidebar_open) @private {
-	cx.@div({ .flex = ROW, .grow = 1, .bg = t.background }) {
-		if (sidebar_open) cx.box({ .w = 1, .bg = t.border });
-		cx.@div({ .flex = COLUMN, .grow = 1, .bg = t.background }) {
-			render_tab_bar(self, cx, t, sidebar_open);
-			cx.box({ .h = 1, .bg = t.border });
-			if (active) {
-				cx.@div({ .flex = COLUMN, .grow = 1 }, cx.on_right_click(&Workspace.context_menu)) {
-					cx.view(active.editor);
-				};
-			} else {
-				render_empty_editor(self, cx, t);
-			}
-		};
+	cx.@div({ .flex = COLUMN, .grow = 1, .bg = t.background }) {
+		render_tab_bar(self, cx, t, sidebar_open);
+		cx.box({ .h = 1, .bg = t.border });
+		if (active) {
+			cx.@div({ .flex = COLUMN, .grow = 1 }, cx.on_right_click(&Workspace.context_menu)) {
+				cx.view(active.editor);
+			};
+		} else {
+			render_empty_editor(self, cx, t);
+		}
 	};
 }
 
@@ -761,6 +826,16 @@ fn void render_tab_bar(Workspace* self, Cx* cx, Theme* t, bool sidebar_open) @pr
 		.hover = { .bg = t.hover },
 		.cursor = POINTER,
 	};
+	kit_candidates::TabItem[] items = mem::temp_array(kit_candidates::TabItem, self.tabs.len());
+	foreach (i, &tab : self.tabs) {
+		items[i] = {
+			.id = tab.id,
+			.label = file_name(tab.path),
+			.detail = tab_parent_hint(self, i),
+			.modified = tab.editor.get(cx)!!.modified(),
+		};
+	}
+
 	cx.@div({ .flex = ROW, .align = CENTER, .h = TAB_BAR_HEIGHT, .bg = t.surface }) {
 		if (!sidebar_open) {
 			cx.@div({ .flex = ROW, .align = CENTER, .px = t.space }) {
@@ -770,74 +845,16 @@ fn void render_tab_bar(Workspace* self, Cx* cx, Theme* t, bool sidebar_open) @pr
 			};
 			cx.box({ .w = 1, .h = TAB_BAR_HEIGHT, .bg = t.border });
 		}
-		cx.@div(
-			{
-				.flex = ROW,
-				.grow = 1,
-				.h = TAB_BAR_HEIGHT,
-				.scroll = &self.tab_scroll,
-				.scroll_bar = { .width = 3, .color = t.muted.alpha(64) },
-			}
-		) {
-			usz selected = self.active >= 0 ? (usz)self.active : 0;
-			foreach (usz i, &tab : self.tabs) render_tab_item(self, cx, t, tab, i, selected);
-		};
-		cx.@div({ .flex = ROW, .align = CENTER, .px = t.space }) {
-			cx.@div(icon_btn, cx.on_click(&Workspace.new_file)) {
-				cx.icon(IconName.PLUS, { .w = 13, .color = t.muted });
-			};
-		};
+		kit_candidates::@tab_strip(
+			cx,
+			items,
+			self.active,
+			&self.tab_scroll,
+			&Workspace.select_tab,
+			&Workspace.request_close_tab,
+			on_add: cx.on_click(&Workspace.new_file)
+		);
 	};
-}
-
-fn void render_tab_item(Workspace* self, Cx* cx, Theme* t, Tab* tab, usz index, usz selected) @private {
-	bool is_active = (sz)index == self.active;
-	bool modified = tab.editor.get(cx)!!.modified();
-	String hint = tab_parent_hint(self, (sz)index);
-	Style tab_style = {
-		.flex = COLUMN,
-		.h = TAB_BAR_HEIGHT,
-		.bg = is_active ? t.background : t.surface,
-		.hover = { .bg = is_active ? t.background : t.hover },
-		.focused = { .border_color = t.focus },
-		.cursor = POINTER,
-		.key = tab.id,
-	};
-	headless::@tab(cx, tab_style, index, (usz)self.tabs.len(), selected, &Workspace.select_tab ; bool shown) {
-		cx.box({ .h = 2, .bg = shown ? t.primary : { } });
-		cx.@div(
-			{
-				.flex = ROW,
-				.align = CENTER,
-				.grow = 1,
-				.pl = t.space * 2.5f,
-				.pr = t.space * 1.5f,
-				.gap = t.space * 1.5f,
-			},
-			cx.on_middle_click(&Workspace.request_close_tab, index)
-		) {
-			if (modified) cx.box({ .w = 6, .h = 6, .rounded = 3, .bg = t.primary });
-			cx.text(file_name(tab.path), { .color = shown ? t.text : t.muted, .font_size = 12, .nowrap = true });
-			if (hint.len) {
-				cx.text(hint, { .color = t.muted, .font_size = t.font_size.sm, .nowrap = true });
-			}
-			cx.@div(
-				{
-					.w = 18,
-					.h = 18,
-					.align = CENTER,
-					.justify = CENTER,
-					.rounded = t.radius.sm,
-					.hover = { .bg = t.hover },
-					.cursor = POINTER,
-				},
-				cx.on_click(&Workspace.request_close_tab, index)
-			) {
-				cx.icon(IconName.CLOSE, { .w = 10, .color = t.muted });
-			};
-		};
-	};
-	cx.box({ .w = 1, .h = TAB_BAR_HEIGHT, .bg = t.border });
 }
 
 fn void render_empty_editor(Workspace* self, Cx* cx, Theme* t) @private {
@@ -927,13 +944,17 @@ fn void render_unsaved_dialog(Workspace* self, Cx* cx, Theme* t, sz modified_cou
 		modified_count
 	)
 		: "Your changes will be lost if you don't save them.";
-	kit::@dialog(cx, title, cx.on_click(&Workspace.cancel_pending), width: 380) {
-		cx.text(body, { .color = t.muted, .font_size = t.font_size.md });
-		cx.@div({ .flex = ROW, .align = CENTER, .gap = t.space * 2, .pt = t.space }) {
-			kit::button(cx, "Don't Save", cx.on_click(&Workspace.confirm_discard), DANGER);
-			cx.box({ .grow = 1 });
-			kit::button(cx, "Cancel", cx.on_click(&Workspace.cancel_pending), GHOST);
-			kit::button(cx, "Save", cx.on_click(&Workspace.confirm_save), PRIMARY);
-		};
-	};
+	kit_candidates::confirm_dialog(
+		cx,
+		{
+			.title = title,
+			.message = body,
+			.confirm_label = "Save",
+			.cancel_label = "Cancel",
+			.discard_label = "Don't Save",
+			.on_confirm = cx.on_click(&Workspace.confirm_save),
+			.on_cancel = cx.on_click(&Workspace.cancel_pending),
+			.on_discard = cx.on_click(&Workspace.confirm_discard),
+		}
+	);
 }
