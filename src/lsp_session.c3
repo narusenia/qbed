@@ -139,10 +139,10 @@ fn lsp::Position offset_to_lsp_position(rope::Rope* r, sz offset) {
 	};
 }
 
-<*
- Shut down the running C3 language server so any in-flight `Handle.spawn` stdout reader unblocks and finishes.
- Call before `App.free()` (which joins running tasks before freeing entities).
-*>
+<* Stop the C3 language server before `App.free` joins background tasks. *>
+fn void Workspace.stop(&self) => self.stop_lsp();
+
+<* Shut down the running C3 language server so any in-flight `Handle.spawn` stdout reader unblocks and finishes. *>
 fn void Workspace.stop_lsp(&self) {
 	self.lsp.session++;
 	if (self.lsp.client) {

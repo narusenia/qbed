@@ -100,7 +100,5 @@ fn int main(String[] args) {
 	entity::Handle{kit::Editor} ed = ws.get(&app)!!.active_editor();
 	if (ed.generation) app.set_focus(ed.index, ed.generation);
 	app.run();
-	// shortcut: qbui gap App.free joins background tasks before freeing entities, remove when qbui has it
-	if (try w = ws.get(&app)) w.stop_lsp();
 	return 0;
 }

@@ -145,8 +145,6 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 		App app;
 		defer app.free();
 		WorkspaceHandle ws = qbed_lsp_test::@open_lsp_ws(&app, path: main_path, text: main_code, root_dir: root);
-		// shortcut: qbui gap App.free joins background tasks before freeing entities, remove when qbui has it
-		defer ws.get(&app)!!.stop_lsp();
 
 		if (!qbed_lsp_test::wait_for_lsp_ready(&app, ws)) return; // skip cleanly if ccu-lsp is not on PATH
 
