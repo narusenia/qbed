@@ -1,9 +1,18 @@
 // qbed's quiet Zed-like light and dark themes, syntax palettes, and the look of its code editor.
 module qbed;
-import qbed::syntax, qbui, qbui::kit, qbui::kit::headless;
+import qbed::syntax, qbui, qbui::kit, qbui::kit::headless, std::collections::list;
 
 <* Compact height of dock tab strips and the document tab bar, in logical pixels. *>
 const float DOCK_TAB_HEIGHT = 26;
+
+<* Compact height of one row in qbed's file tree sidebar, in logical pixels. *>
+const float WORKSPACE_FILE_TREE_ROW_HEIGHT = 22;
+
+<* Horizontal indentation per nesting level in qbed's file tree, in logical pixels. *>
+const float WORKSPACE_FILE_TREE_INDENT = 12;
+
+<* Compact height of one result row in qbed's command palette, in logical pixels. *>
+const float WORKSPACE_PALETTE_ROW_HEIGHT = 26;
 
 <* Code font size in logical pixels. *>
 const float EDITOR_FONT_SIZE = 13;
@@ -594,6 +603,228 @@ fn kit::TextLook inline_field_look(Theme* t) {
 		.muted = t.muted,
 		.selection = t.selection,
 		.caret = t.primary,
+	};
+}
+
+<* Compact Zed-like title bar look for theme `t`. *>
+fn headless::TitleBarLook workspace_title_bar_look(Theme* t) {
+	headless::TitleBarLook look = kit::title_bar_look(t);
+	look.content.px = t.space * 2.5f;
+	look.content.gap = t.space * 1.5f;
+	look.title.font_size = t.font_size.sm;
+	look.detail.font_size = t.font_size.sm;
+	look.modified = { .w = 6, .h = 6, .rounded = 3, .bg = t.primary };
+	return look;
+}
+
+<* Compact Zed-like file tree skin: dense 22px rows, subtle 2px active left indicator and thin scrollbar. *>
+fn void workspace_file_tree_skin(kit::FileTree* self, Cx* cx) {
+	Theme* t = cx.theme();
+	if (!self.root.len) {
+		cx.@div({ .flex = COLUMN, .grow = 1, .p = t.space * 3, .gap = t.space }) {
+			cx.text("No folder open", { .color = t.muted, .font_size = t.font_size.sm });
+		};
+		return;
+	}
+	if (!self.rows.len()) {
+		cx.@div({ .flex = COLUMN, .grow = 1, .p = t.space * 3 }) {
+			cx.text("Empty folder", { .color = t.muted, .font_size = t.font_size.sm });
+		};
+		return;
+	}
+	float font_size = t.font_size.sm + 1;
+	Style list_style = {
+		.grow = 1,
+		.py = t.space,
+		.scroll_bar = { .width = 4, .color = t.muted.alpha(44) },
+	};
+	headless::@file_tree_list(cx, self, list_style, WORKSPACE_FILE_TREE_ROW_HEIGHT ; sz index) {
+		bool active = self.is_active(index);
+		Style row_style = {
+			.flex = ROW,
+			.align = CENTER,
+			.pr = t.space * 2,
+			.bg = active ? t.selection : { },
+			.hover = { .bg = active ? t.selection : t.hover },
+			.cursor = POINTER,
+		};
+		headless::@file_tree_row(cx, self, row_style, index ; kit::FileTreeRow* entry, bool is_active) {
+			cx.box({ .w = 2, .h = WORKSPACE_FILE_TREE_ROW_HEIGHT, .bg = is_active ? t.primary : { } });
+			cx.@div(
+				{
+					.flex = ROW,
+					.align = CENTER,
+					.grow = 1,
+					.pl = t.space * 1.5f + (float)entry.depth * WORKSPACE_FILE_TREE_INDENT,
+					.gap = t.space * 1.25f,
+					.clip = true,
+				}
+			) {
+				if (entry.is_dir) {
+					cx.icon(entry.expanded ? Lucide.CHEVRON_DOWN : Lucide.CHEVRON_RIGHT, { .w = 11, .color = t.muted });
+					cx.icon(entry.expanded ? Lucide.FOLDER_OPEN : Lucide.FOLDER, { .w = 13, .color = t.muted });
+				} else {
+					cx.box({ .w = 11 });
+					Icon icon = self.icon_of ? self.icon_of(entry) : { };
+					if (icon.is_empty()) icon = kit::file_icon(entry.name);
+					cx.icon(icon, { .w = 12, .color = is_active ? t.primary : t.muted });
+				}
+				cx.text(
+					entry.name,
+					{
+						.color = is_active ? t.text : t.text.alpha(230),
+						.font_size = font_size,
+						.ellipsis = true,
+						.grow = 1
+					}
+				);
+			};
+		};
+	};
+}
+
+<*
+ Compact Zed-like command palette skin: tight 26px rows, left highlight accent, fuzzy match highlights and key pills.
+*>
+fn void workspace_palette_skin(kit::CommandPalette* self, Cx* cx) {
+	Theme* t = cx.theme();
+	Style scrim = {
+		.flex = COLUMN,
+		.grow = 1,
+		.align = CENTER,
+		.justify = START,
+		.pt = self.look.top_offset ?: 48,
+		.bg = { 0, 0, 0, 92 },
+	};
+	Style panel = {
+		.flex = COLUMN,
+		.w = self.look.width ?: kit::PALETTE_WIDTH,
+		.bg = t.popover,
+		.border = 1,
+		.border_color = t.border,
+		.rounded = t.radius.md,
+		.shadow = t.shadow,
+		.clip = true,
+	};
+	headless::@palette(cx, self, scrim, panel) {
+		cx.@div({ .flex = ROW, .align = CENTER, .h = 36, .px = t.space * 3, .gap = t.space * 2 }) {
+			cx.icon(Lucide.SEARCH, { .w = 14, .color = t.muted });
+			cx.@div({ .flex = ROW, .align = CENTER, .grow = 1 }) {
+				cx.view(self.input);
+			};
+		};
+		cx.box({ .h = 1, .bg = t.border });
+		render_workspace_palette_results(self, cx, t, self.query(cx), self.look.font_size ?: t.font_size.sm + 1);
+	};
+}
+
+fn void render_workspace_palette_results(
+	kit::CommandPalette* self,
+	Cx* cx,
+	Theme* t,
+	String query,
+	float font_size
+) @private {
+	if (!self.filtered.len()) {
+		String msg = self.empty_message.len ? self.empty_message : "No matching items";
+		float row_h = self.look.row_height ?: WORKSPACE_PALETTE_ROW_HEIGHT;
+		cx.@div({ .flex = ROW, .align = CENTER, .h = row_h * 1.4f, .px = t.space * 3 }) {
+			cx.text(msg, { .color = t.muted, .font_size = t.font_size.sm });
+		};
+		return;
+	}
+	Style list_style = { .py = t.space, .scroll_bar = { .width = 4, .color = t.muted.alpha(56) } };
+	headless::@palette_list(cx, self, list_style ; sz row) {
+		kit::PaletteItem* item = &self.items[self.filtered[row].index];
+		bool active = row == self.highlighted && !item.disabled;
+		Style row_style = {
+			.flex = ROW,
+			.align = CENTER,
+			.pr = t.space * 3,
+			.gap = t.space * 2,
+			.bg = active ? t.selection : { },
+			.hover = item.disabled ? (Hover) { } : (Hover) { .bg = active ? t.selection : t.hover },
+			.cursor = item.disabled ? DEFAULT : POINTER,
+		};
+		headless::@palette_row(cx, self, row_style, row ; kit::PaletteItem* unused, bool highlighted) {
+			float row_h = self.look.row_height ?: WORKSPACE_PALETTE_ROW_HEIGHT;
+			cx.box({ .w = 2, .h = row_h, .bg = highlighted ? t.primary : { } });
+			render_workspace_palette_label(cx, t, item, query, font_size, highlighted);
+			if (item.shortcut.len) {
+				String badge = kit::format_chord(item.shortcut, tmem);
+				cx.@div({ .px = t.space * 1.5f, .py = 1, .rounded = t.radius.sm, .bg = t.surface }) {
+					cx.text(badge, { .color = t.muted, .font_size = t.font_size.sm, .nowrap = true });
+				};
+			}
+		};
+	};
+}
+
+fn void render_workspace_palette_label(
+	Cx* cx,
+	Theme* t,
+	kit::PaletteItem* item,
+	String query,
+	float font_size,
+	bool highlighted
+) @private {
+	Color label_color = item.disabled ? t.muted : t.text;
+	cx.@div({ .flex = ROW, .align = CENTER, .grow = 1, .pl = t.space * 2, .gap = t.space * 1.75f, .clip = true }) {
+		if (!item.icon.is_empty()) cx.icon(item.icon, { .w = font_size, .color = highlighted ? t.primary : t.muted });
+		List{sz} positions;
+		positions.tinit();
+		bool matched = false;
+		if (query.len && !item.disabled) {
+			kit::FuzzyMatch m = kit::fuzzy_match(query, item.label, &positions);
+			matched = m.matched && positions.len() > 0;
+		}
+		if (matched) {
+			render_workspace_highlighted_text(
+				cx,
+				item.label,
+				positions.array_view(),
+				label_color,
+				t.primary,
+				font_size
+			);
+		} else {
+			cx.text(item.label, { .color = label_color, .font_size = font_size, .ellipsis = true });
+		}
+		if (item.detail.len) {
+			cx.text(item.detail, { .color = t.muted, .font_size = t.font_size.sm, .ellipsis = true, .grow = 1 });
+		}
+	};
+}
+
+fn void render_workspace_highlighted_text(
+	Cx* cx,
+	String text,
+	sz[] positions,
+	Color normal,
+	Color accent,
+	float font_size
+) @private {
+	cx.@div({ .flex = ROW, .align = CENTER, .clip = true }) {
+		sz cursor = 0;
+		sz pi = 0;
+		while (pi < positions.len) {
+			sz start = positions[pi];
+			if (start > cursor) cx.text(
+				text[cursor:start - cursor],
+				{ .color = normal, .font_size = font_size, .nowrap = true }
+			);
+			sz end = start + 1;
+			while (end < text.len && (text[end] & 0xC0) == 0x80) end++;
+			pi++;
+			while (pi < positions.len && positions[pi] == end) {
+				end++;
+				while (end < text.len && (text[end] & 0xC0) == 0x80) end++;
+				pi++;
+			}
+			cx.text(text[start:end - start], { .color = accent, .font_size = font_size, .nowrap = true });
+			cursor = end;
+		}
+		if (cursor < text.len) cx.text(text[cursor..], { .color = normal, .font_size = font_size, .nowrap = true });
 	};
 }
 

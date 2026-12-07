@@ -281,3 +281,52 @@ fn void toasts_report_saves_and_settings_errors_with_output_action() {
 		test::@check(latest.description.ends_with("note.txt"));
 	};
 }
+
+fn void headless_skins_render_compact_title_bar_file_tree_and_command_palette() {
+	@pool() {
+		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step8_headless_skins")!!;
+		if (path::exists(root)) (void)path::rmtree(root);
+		path::mkdir(root, recursive: true)!!;
+		defer (void)path::rmtree(root);
+		file::save(root.tappend("hello.c3")!!, "module hello;\n")!!;
+
+		App app;
+		app.init(mem);
+		defer app.free();
+		app.set_theme(qbed::DARK_THEME, (Duration)0);
+		foreach (name : qbed_ux_test::UX_TEST_FONTS) {
+			if (@ok(app.load_system_font(name))) break;
+		}
+		WorkspaceHandle ws = qbed::create_workspace(&app, root_dir: root, enable_lsp: false);
+		app.set_root(ws);
+		qbed_ux_test::@step(&app);
+
+		// Custom file tree skin renders compact 22px rows.
+		test::eq_approx(ws.get(&app)!!.tree.get(&app)!!.row_height, qbed::WORKSPACE_FILE_TREE_ROW_HEIGHT, places: 2);
+
+		// Headless title bar keeps the center draggable while offering clickable Quick Open on the right.
+		test::eq(app.window_area(500, 16), WindowArea.DRAG);
+		String expected_chord = kit::format_chord("primary+p", tmem);
+		Element* search_btn = qbed_ux_test::find_text(app.root_tree(), expected_chord);
+		test::@check(search_btn != null && search_btn.rect.y < kit::TITLE_BAR_HEIGHT);
+		float bx = search_btn.rect.x + search_btn.rect.w / 2;
+		float by = search_btn.rect.y + search_btn.rect.h / 2;
+		test::eq(app.window_area(bx, by), WindowArea.NORMAL);
+		app.pointer({ .kind = POINTER_DOWN, .x = bx, .y = by, .button = qbui::LEFT_BUTTON, .clicks = 1 });
+		app.pointer({ .kind = POINTER_UP, .x = bx, .y = by, .button = qbui::LEFT_BUTTON });
+		qbed_ux_test::@step(&app);
+		test::@check(ws.get(&app)!!.palette.get(&app)!!.open);
+		test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.FILES);
+
+		// Custom palette skin renders compact 26px rows with fuzzy match highlighting.
+		app.text({ .kind = TEXT, .text = "hl" });
+		qbed_ux_test::@step(&app);
+		test::eq_approx(
+			ws.get(&app)!!.palette.get(&app)!!.look.row_height,
+			qbed::WORKSPACE_PALETTE_ROW_HEIGHT,
+			places: 2
+		);
+		qbed_ux_test::press_key(&app, ENTER);
+		test::eq(qbed::file_name(ws.get(&app)!!.active_path()), "hello.c3");
+	};
+}

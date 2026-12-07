@@ -124,7 +124,14 @@ fn entity::Handle{Workspace} create_workspace(
 	bool watch_settings = false
 ) {
 	kit::FileTree ft = kit::file_tree(root_dir);
+	ft.skin = &workspace_file_tree_skin;
 	if (path.len) ft.set_active(path);
+
+	kit::CommandPalette pal = kit::command_palette(
+		app,
+		{ .row_height = WORKSPACE_PALETTE_ROW_HEIGHT, .top_offset = 48 }
+	);
+	pal.skin = &workspace_palette_skin;
 
 	kit::TextField find_tf = kit::text_field(placeholder: "Find in file…", width: 220);
 	find_tf.look_of = &inline_field_look;
@@ -143,7 +150,7 @@ fn entity::Handle{Workspace} create_workspace(
 		.wrap = true,
 		.bar = entity::create(app, menu),
 		.tree = entity::create(app, ft),
-		.palette = entity::create(app, kit::command_palette(app)),
+		.palette = entity::create(app, pal),
 		.toaster = entity::create(app, kit::toaster()),
 		.find_input = entity::create(app, find_tf),
 		.goto_input = entity::create(app, goto_tf),
@@ -1536,19 +1543,55 @@ fn String tab_parent_hint(Workspace* self, sz index) @private {
 }
 
 fn void render_title_bar(Workspace* self, Cx* cx, Tab* active, bool active_modified) @private {
+	Theme* t = cx.theme();
 	String workspace_label = self.root_dir.len ? file_name(self.root_dir) : "qbed";
 	String document_label = active ? display_path(active.path, self.root_dir) : "";
-	kit::title_bar(
-		cx,
-		{
-			.title = workspace_label,
-			.detail = document_label,
-			.modified = active_modified,
-			.on_minimize = cx.on_click(&Workspace.minimize),
-			.on_maximize = cx.on_click(&Workspace.toggle_maximized),
-			.on_close = cx.on_click(&Workspace.request_close),
+	headless::TitleBarLook look = workspace_title_bar_look(t);
+	headless::TitleBar bar = {
+		.title = workspace_label,
+		.detail = document_label,
+		.modified = active_modified,
+		.on_minimize = cx.on_click(&Workspace.minimize),
+		.on_maximize = cx.on_click(&Workspace.toggle_maximized),
+		.on_close = cx.on_click(&Workspace.request_close),
+	};
+	headless::@title_bar(cx, bar, look) {
+		if (self.root_dir.len) cx.icon(Lucide.FOLDER, { .w = 12, .color = t.muted });
+		cx.text(workspace_label, look.title);
+		if (document_label.len) {
+			cx.text("—", look.detail);
+			cx.text(document_label, look.detail);
 		}
-	);
+		if (active_modified) cx.box(look.modified);
+		cx.box({ .grow = 1 });
+		Style action_btn = {
+			.flex = ROW,
+			.align = CENTER,
+			.gap = t.space,
+			.h = 20,
+			.px = t.space * 1.5f,
+			.rounded = t.radius.sm,
+			.hover = { .bg = t.hover },
+			.cursor = POINTER,
+		};
+		String quick_keys = self.settings ? self.settings.command_keys(QUICK_OPEN_FILE) : "";
+		kit::@tooltip(cx, "Quick Open File") {
+			headless::@button(cx, action_btn, cx.on_click(&Workspace.open_file_search)) {
+				cx.icon(Lucide.SEARCH, { .w = 11, .color = t.muted });
+				if (quick_keys.len) {
+					cx.text(
+						kit::format_chord(quick_keys, tmem),
+						{ .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
+					);
+				}
+			};
+		};
+		kit::@tooltip(cx, "Command Palette") {
+			headless::@button(cx, action_btn, cx.on_click(&Workspace.open_command_palette)) {
+				cx.icon(Lucide.COMMAND, { .w = 11, .color = t.muted });
+			};
+		};
+	};
 }
 
 fn void close_palette(Workspace* self, Cx* cx) @private {
