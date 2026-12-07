@@ -806,6 +806,7 @@ fn void Workspace.render(&self, Cx* cx) {
 	cx.@div(root_style) {
 		render_title_bar(self, cx, active, active_modified);
 		cx.view(self.bar);
+		// shortcut: qbui gap kit::Dock tab styling lacks active/inactive title styles and tab chrome, remove when qbui has it
 		kit::@dock(cx, self.dock ; String id) {
 			switch (id) {
 				case PANEL_FILES: render_files_panel(self, cx, t);
@@ -1140,6 +1141,7 @@ fn void render_files_panel(Workspace* self, Cx* cx, Theme* t) @private {
 }
 
 fn void render_editor_pane(Workspace* self, Cx* cx, Theme* t, Tab* active) @private {
+	// shortcut: qbui gap kit::Dock cannot host dynamic, closable document tabs, remove when qbui has it
 	cx.@div({ .flex = COLUMN, .grow = 1, .bg = t.background }) {
 		render_tab_bar(self, cx, t);
 		cx.box({ .h = 1, .bg = t.border });

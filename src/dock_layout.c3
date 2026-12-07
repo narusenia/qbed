@@ -15,6 +15,7 @@ const String PANEL_PROBLEMS = "problems";
 const String PANEL_OUTPUT = "output";
 
 <* Panels registered in a workspace's `kit::Dock`, as `{ id, title }` pairs. *>
+// shortcut: qbui gap kit::Dock always renders a tab strip on every group (no chrome-less center panel), remove when qbui has it
 const String[2][*] DOCK_PANELS = {
 	{ PANEL_FILES, "Files" },
 	{ PANEL_EDITOR, "Editor" },

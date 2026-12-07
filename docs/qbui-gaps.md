@@ -33,6 +33,33 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 - Smallest code: `qbui_kit` `src/headless/dock.c3:27-32, 497-503` and `src/dock_layout.c3` (`dock_toggle_files`, `dock_toggle_bottom`).
 - Workaround in qbed: `shortcut:` comments in `src/dock_layout.c3` (`dock_toggle_files` and `dock_toggle_bottom` park panels into the Editor group via `dock.move(..., MIDDLE)` while keeping Editor shown, and split them back out on the next toggle).
 
+### kit::Dock always renders a tab strip on every group (no chrome-less center panel)
+
+- Step: 6
+- Tried: Placing qbed's editor area (which already renders `kit::@tab_strip` for open files) inside `kit::Dock` alongside `Files`, `Problems` and `Output` without showing a redundant `"Editor"` dock tab bar above the document tabs.
+- Got: `headless::@dock` (`qbui_kit` `src/headless/dock.c3:284-295`) unconditionally renders `look.strip` with a draggable tab for every group. This stacks an `"Editor"` dock tab strip directly on top of qbed's document tab strip (`main.c3`, `+`), misaligns the left `Files` strip against the document tabs, and lets tool panels merge into the editor group via the `MIDDLE` drop zone.
+- Expected: Support for a central / strip-less panel on `kit::Dock` (for example a `center` or `no_strip` flag on `DockPanel`) that omits the dock tab strip when alone in its group, is not dragged away as a tool tab, and accepts edge splits (`LEFT`/`RIGHT`/`TOP`/`BOTTOM`) without `MIDDLE` tab-merging.
+- Smallest code: `qbui_kit` `src/headless/dock.c3:284-299` and `src/dock_layout.c3` (`DOCK_PANELS` / `PANEL_EDITOR`).
+- Workaround in qbed: `shortcut:` comment in `src/dock_layout.c3` (`PANEL_EDITOR` is registered as a normal dock panel with title `"Editor"`, rendering `kit::@tab_strip` below the dock strip).
+
+### kit::Dock tab styling lacks active/inactive title styles and tab chrome
+
+- Step: 6
+- Tried: Matching `kit::Dock`'s panel tab strip to `kit::@tab_strip` and qbed's Zed-like look (muted inactive tab titles, crisp bottom border under the strip, vertical tab dividers, active tab accent indicator, and optional panel icons or diagnostic count badges).
+- Got: `DockLook` (`qbui_kit` `src/headless/dock.c3:75-84, 284-295`) has only one `Style title` shared by both shown and inactive tabs (so inactive tabs like `Output` cannot use `t.muted` while the active tab uses `t.text`), draws no border below the strip or between tabs, and hardcodes `cx.text(d.panels[i].title, look.title)` with no per-tab chrome or custom tab-label hook.
+- Expected: Separate active/inactive title styles (`title` and `shown_title`) in `DockLook`, strip bottom border / active tab indicator consistent with `kit::@tab_strip`, and optionally a tab-label hook or icon/badge fields on `DockPanel`.
+- Smallest code: `qbui_kit` `src/headless/dock.c3:75-84, 284-295`, `qbui_kit` `src/dock.c3:18-38`, and `src/workspace.c3` (`Workspace.render`).
+- Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (uses default `kit::@dock` look as-is).
+
+### kit::Dock cannot host dynamic, closable document tabs
+
+- Step: 6
+- Tried: Letting open file tabs participate in docking (dragging a file tab to split editors side-by-side or across groups, and unifying document tabs with dock groups instead of nesting `kit::@tab_strip` inside a static `"Editor"` panel).
+- Got: `kit::Dock` (`qbui_kit` `src/headless/dock.c3:27-32, 102-108, 284-295`) only supports static, permanently registered panels: `Dock.add` stores non-owning `id`/`title` slices with no `remove`, `rename`, or `close` callback; groups draw a plain non-scrolling row of text labels with no close button, middle-click close, modified dot, detail label, or `+` button; and `Dock.load` re-inserts every registered panel, with no concept of an empty editor group when all file tabs are closed.
+- Expected: Dynamic closable tabs on `kit::Dock` (add/remove/update title, `on_close` / middle-click close, modified/detail/icon chrome, horizontal tab-strip scrolling, and keeping an empty editor group or domain separation between tool panels and document panes) so file tabs can be dragged to split and rearrange editors natively.
+- Smallest code: `qbui_kit` `src/headless/dock.c3:27-32, 102-108, 284-295` and `src/workspace.c3` (`render_editor_pane` / `render_tab_bar`).
+- Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (`render_editor_pane` keeps open files in a single `kit::@tab_strip` inside the static `"editor"` dock panel).
+
 ## Fixed
 
 ### App.free joins background tasks before freeing entities
