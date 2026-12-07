@@ -26,6 +26,8 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 
 ## Open
 
+## Fixed
+
 ### No window minimize or maximize API
 
 - Step: 2
@@ -33,9 +35,8 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 - Got: `Surface` (`qbui_core` `src/platform.c3`) only exposes `close()` (via `cx.close_window()`), with no API to minimize, maximize/restore, or query whether a window is maximized.
 - Expected: Cross-platform window state actions on `Cx` / `Surface` (such as `cx.minimize_window()`, `cx.toggle_maximize()`, `cx.window_maximized()`) implemented in the platform backends so frameless (`Titlebar.NONE`) title bars work on Linux and Windows without platform code in apps.
 - Smallest code: `qbui_core` `src/platform.c3:211-256` (`interface Surface`) and `src/workspace.c3` (`render_title_bar`).
-- Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (`render_title_bar`); Close is wired to `Workspace.request_close`, while Minimize and Maximize render disabled until qbui exposes them.
-
-## Fixed
+- Workaround in qbed: removed; `render_title_bar` now wires Minimize to `cx.minimize_window()` and Maximize to `cx.toggle_maximized()`.
+- Fixed in qbui bf1248d: `cx.minimize_window()` and `cx.toggle_maximized()` (zoom on macOS; no query of the maximized state).
 
 ### Bundled icon set lacks file, folder, sidebar and window-control icons
 

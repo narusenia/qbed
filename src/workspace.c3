@@ -360,6 +360,18 @@ fn void Workspace.request_close(&self, Cx* cx) {
 <* Close guard callback: ask before closing when any tab has unsaved changes. *>
 fn void Workspace.ask_close(&self, Cx* cx) => self.request_close(cx);
 
+<* Minimize the window to the Dock or taskbar. *>
+fn void Workspace.minimize(&self, Cx* cx) {
+	cx.minimize_window();
+	cx.skip_render();
+}
+
+<* Maximize or restore the window. *>
+fn void Workspace.toggle_maximized(&self, Cx* cx) {
+	cx.toggle_maximized();
+	cx.skip_render();
+}
+
 <* Save the confirmed tab and continue the pending tab or window close. *>
 fn void Workspace.confirm_save(&self, Cx* cx) {
 	sz idx = find_tab_by_id(self, self.pending_tab);
@@ -660,13 +672,14 @@ fn String tab_parent_hint(Workspace* self, sz index) @private {
 fn void render_title_bar(Workspace* self, Cx* cx, Tab* active, bool active_modified) @private {
 	String workspace_label = self.root_dir.len ? file_name(self.root_dir) : "qbed";
 	String document_label = active ? display_path(active.path, self.root_dir) : "";
-	// shortcut: qbui gap No window minimize or maximize API, remove when qbui has it
 	kit_candidates::title_bar(
 		cx,
 		kit_candidates::platform_title_bar_options(
 			workspace: workspace_label,
 			document: document_label,
 			modified: active_modified,
+			on_minimize: cx.on_click(&Workspace.minimize),
+			on_maximize: cx.on_click(&Workspace.toggle_maximized),
 			on_close: cx.on_click(&Workspace.request_close)
 		)
 	);
