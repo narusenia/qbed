@@ -1,0 +1,14 @@
+{
+  "c3c": "0.8.6",
+  "dependencies": {
+    "qbui": {
+      "path": "../qbui/qbui"
+    }
+  },
+  "fmt": {
+    "max_line_length": 120,
+    "brace_style": "K&R",
+    "else_on_newline": false,
+    "align_assignments": false
+  }
+}

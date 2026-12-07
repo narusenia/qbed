@@ -1,0 +1,21 @@
+# `mise install` sets up the toolchain; `mise run <task>` runs project tasks.
+
+[tools]
+"github:c3lang/c3c" = "0.8.6"
+"github:narusenia/c3ro" = "0.7.2"
+
+[env]
+# the C sources of qbui's core are compiled for the same macOS as c3c links
+MACOSX_DEPLOYMENT_TARGET = "12.0"
+
+[tasks.run]
+description = "Build and run qbed"
+run = "c3ro -q run"
+
+[tasks.test]
+description = "Run the unit tests, then check the formatting"
+run = ["c3ro -q test", "c3ro -q fmt --check"]
+
+[tasks.fmt]
+description = "Format the C3 sources with c3fmt, as set in c3ro.json"
+run = "c3ro -q fmt"

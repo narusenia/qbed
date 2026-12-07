@@ -1,0 +1,13 @@
+{
+  "dependencies": [ "flex", "harfbuzz", "qbui", "qbui_core", "qbui_kit", "qbui_macos", "rope", "text" ],
+  "dependency-search-paths": [ ".c3ro/deps" ],
+  "langrev": "1",
+  "version": "0.1.0",
+  "sources": [ "src/**" ],
+  "test-sources": [ "test/**" ],
+  "output": "build",
+  "targets": {
+    "qbed": { "type": "executable" }
+  },
+  "opt": "O0"
+}

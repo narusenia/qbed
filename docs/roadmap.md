@@ -1,0 +1,22 @@
+# Roadmap
+
+qbed stays a local repository until every step below is done; then it is published at `github.com/narusenia/qbed`, takes qbui by a git dependency, and gets CI on macOS, Linux and Windows.
+
+| Step | Content | Done when |
+|---|---|---|
+| 1 | One file: open a file given on the command line or from the file dialog, edit it in the kit's `Editor`, save it (Cmd/Ctrl+S), show whether it is modified in the title, ask before closing with unsaved changes | qbed edits and saves its own `src/main.c3` |
+| 2 | Workspace: a folder given on the command line; a file tree in a left panel (folders fold, a click opens the file); open files in tabs, with modified marks and a close button; icons from qbui's bundled set once qbui has it | qbed opens its own folder and moves between several files |
+| 3 | Command palette (Cmd/Ctrl+Shift+P) listing every command with its key, and file search (Cmd/Ctrl+P) by fuzzy match over the workspace's files | Every menu command can also be run from the palette |
+| 4 | Syntax colors with tree-sitter for C3, Markdown, JSON and TOML, built by a c3ro recipe | qbed's and qbui's sources are colored correctly, block comments included |
+| 5 | C3 language server: diagnostics, completion, go to definition, hover | Errors show in the gutter as c3c reports them, and go to definition jumps across files |
+| 6 | Docking by drag of the panels, once qbui has it | The layout is restored at the next launch |
+
+## Look
+
+- qbed's own light and dark themes and its keymap are C3 constants at first; settings files come after step 6.
+- The look is Zed-like: dense, quiet colors, thin borders, one accent color.
+
+## Notes
+
+- Languages: syntax colors for C3, Markdown, JSON and TOML; the language server for C3 only.
+- tree-sitter, its grammars and the language server client live in qbed, not in qbui.
