@@ -3,6 +3,7 @@
 [tools]
 "github:c3lang/c3c" = "0.8.6"
 "github:narusenia/c3ro" = "0.7.2"
+"github:narusenia/ccu-lsp" = "0.3.1"
 
 [env]
 # the C sources of qbui's core are compiled for the same macOS as c3c links
