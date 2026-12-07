@@ -591,10 +591,6 @@ fn void Workspace.open_command_palette(&self, Cx* cx) {
 		self.palette_mode = COMMANDS;
 		self.palette.@change(cx ; kit::CommandPalette* pal) {
 			pal.open_items(cx, items, placeholder: "Run a command…", empty_message: "No matching commands");
-			// shortcut: qbui gap CommandPalette.open_items drops PaletteItem.icon, remove when qbui has it
-			foreach (i, item : items) {
-				if (i < pal.items.len()) pal.items[i].icon = item.icon;
-			}
 		};
 	};
 }
@@ -626,10 +622,6 @@ fn void Workspace.open_file_search(&self, Cx* cx) {
 			: "No folder open — use Open Folder… to search files";
 		self.palette.@change(cx ; kit::CommandPalette* pal) {
 			pal.open_items(cx, items, placeholder: "Open file by name…", empty_message: empty);
-			// shortcut: qbui gap CommandPalette.open_items drops PaletteItem.icon, remove when qbui has it
-			foreach (i, item : items) {
-				if (i < pal.items.len()) pal.items[i].icon = item.icon;
-			}
 		};
 	};
 }

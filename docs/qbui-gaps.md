@@ -33,6 +33,8 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 - Smallest code: `qbui_kit` `src/headless/dock.c3:27-32, 102-108, 284-295` and `src/workspace.c3` (`render_editor_pane` / `render_tab_bar`).
 - Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (`render_editor_pane` keeps open files in a single `kit::@tab_strip` inside the static `"editor"` dock panel).
 
+## Fixed
+
 ### CommandPalette.open_items drops PaletteItem.icon
 
 - Step: 6b
@@ -41,8 +43,7 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 - Expected: `CommandPalette.open_items` copies `.icon = item.icon` into each stored `PaletteItem`.
 - Smallest code: `qbui_kit` `src/command_palette.c3:105-115` and `src/workspace.c3` (`open_file_search`, `open_command_palette`).
 - Workaround in qbed: `shortcut:` comments in `src/workspace.c3` (`open_command_palette` and `open_file_search` copy `item.icon` onto `pal.items[i].icon` right after `pal.open_items`).
-
-## Fixed
+- Fixed in qbui: `67cc8d6` (`open_items` keeps each item's icon).
 
 ### kit::Dock panels cannot be hidden or collapsed
 
