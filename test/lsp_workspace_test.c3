@@ -198,23 +198,24 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			test::@check(ws.get(&app)!!.active_path().ends_with("main.c3"));
 		}
 
-		// 3. App-supplied completion via Ctrl+Space (kit::on_completion_asked -> editor.show_completions) and Enter.
+		// 3. Typing a word triggers app-supplied completion (complete_words + app_completes), and Enter accepts it.
 		{
 			kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
-			ed.set_text("module demo;\n\nfn int main() {\n\treturn add_\n}\n");
-			sz off = qbed::lsp_position_to_offset(&ed.buffer.text, { 3, 12 });
+			ed.set_text("module demo;\n\nfn int main() {\n\treturn \n}\n");
+			sz off = qbed::lsp_position_to_offset(&ed.buffer.text, { 3, 8 });
 			ed.set_caret(off);
 			(void)ws.get(&app)!!.active_editor().notify(&app);
 			qbed_lsp_test::@step_lsp(&app);
 
-			qbed_lsp_test::press_key(&app, SPACE, { .ctrl = true });
+			app.text({ .kind = TEXT, .text = "add_" });
+			qbed_lsp_test::@step_lsp(&app);
 			bool got_comp = false;
 			for (int i = 0; i < 120 && !got_comp; i++) {
 				qbed_lsp_test::pump_tasks(&app);
 				if (ws.get(&app)!!.active_editor().get(&app)!!.completing) got_comp = true;
 				if (!got_comp) thread::sleep_ms(20);
 			}
-			test::@check(got_comp, "editor completion popup did not open");
+			test::@check(got_comp, "editor completion popup did not open while typing a word");
 			test::@check(qbed_lsp_test::find_text_containing(app.root_tree(), "add_one") != null);
 
 			// Select `add_one` if not already row 0, then let Editor handle Enter to accept it.

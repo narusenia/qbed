@@ -395,7 +395,7 @@ fn void lsp_configure_tab_editor(Tab* tab, kit::Editor* ed, bool lsp_enabled) @p
 	bool c3 = is_lsp_tab(tab);
 	ed.app_completes = c3 && lsp_enabled;
 	ed.complete_after = ".:";
-	ed.complete_words = !(c3 && lsp_enabled);
+	ed.complete_words = true;
 }
 
 fn void lsp_tab_opened(Workspace* self, Cx* cx, Tab* tab) @private {
