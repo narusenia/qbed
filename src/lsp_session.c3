@@ -9,13 +9,6 @@ const Duration LSP_SYNC_DEBOUNCE = qbui::ms(150);
 <* Width of the editor's diagnostic marker column, in logical pixels. *>
 const float DIAGNOSTIC_GUTTER_WIDTH = 18;
 
-<* Maximum completion items passed to `kit::Editor.show_completions` while the popup has no scroll region. *>
-// shortcut: qbui gap kit::Editor completion popup has no max height, scroll region, or detail truncation, remove when qbui has it
-const sz MAX_VISIBLE_COMPLETIONS = 10;
-
-<* Maximum UTF-8 characters kept in a completion item's muted detail signature so wide signatures stay readable. *>
-const sz MAX_COMPLETION_DETAIL_CHARS = 38;
-
 <* Maximum lines kept in a hover popup before truncating with an ellipsis. *>
 const sz MAX_HOVER_LINES = 14;
 
@@ -222,7 +215,7 @@ fn void Workspace.completion_asked(&self, Cx* cx, ulong tab_id) {
 		return cx.skip_render();
 	}
 	kit::Editor* ed = tab.editor.get(cx)!!;
-	sz caret = primary_caret(ed);
+	sz caret = ed.caret();
 	String trigger = "";
 	char[1] ch;
 	if (caret > 0) {
@@ -259,7 +252,7 @@ fn void Workspace.go_to_definition(&self, Cx* cx) {
 	}
 	lsp_sync_tab_now(self, cx, tab);
 	kit::Editor* ed = tab.editor.get(cx)!!;
-	lsp::Position pos = offset_to_lsp_position(&ed.buffer.text, primary_caret(ed));
+	lsp::Position pos = offset_to_lsp_position(&ed.buffer.text, ed.caret());
 	@pool() {
 		String uri = lsp::path_to_uri(tmem, tab.path);
 		if (try req_id = self.lsp.client.request_definition(uri, pos)) {
@@ -281,7 +274,7 @@ fn void Workspace.show_hover(&self, Cx* cx) {
 		return;
 	}
 	kit::Editor* ed = tab.editor.get(cx)!!;
-	sz caret = primary_caret(ed);
+	sz caret = ed.caret();
 	ed.hover_at = caret;
 	request_tab_hover(self, cx, tab, caret);
 }
@@ -295,7 +288,7 @@ fn void Workspace.next_diagnostic(&self, Cx* cx) {
 		return;
 	}
 	kit::Editor* ed = tab.editor.get(cx)!!;
-	lsp::Position cur = offset_to_lsp_position(&ed.buffer.text, primary_caret(ed));
+	lsp::Position cur = offset_to_lsp_position(&ed.buffer.text, ed.caret());
 	sz best = -1;
 	foreach (i, &d : tab.syntax.diagnostics) {
 		if (d.range.start.line > cur.line
@@ -356,11 +349,6 @@ fn bool is_lsp_tab(Tab* tab) @private {
 	return tab && tab.path.len > 0 && tab.syntax && tab.syntax.tree.language == syntax::Language.C3;
 }
 
-fn sz primary_caret(kit::Editor* ed) @private {
-	if (!ed || !ed.selections.len()) return 0;
-	return ed.selections[ed.primary].caret;
-}
-
 fn void lsp_ensure_started(Workspace* self, Cx* cx, String hint_path = "") @private {
 	if (!self.lsp.enabled || self.lsp.client || self.lsp.start_failed) return;
 	bool has_c3 = false;
@@ -410,8 +398,7 @@ fn WorkspaceMsg read_lsp_frame_task(LspReadJob job) @private {
 
 fn void spawn_next_lsp_read(Workspace* self, Cx* cx) @private {
 	if (!self.lsp.client) return;
-	entity::Handle{Workspace} me = entity::current(cx);
-	if (catch err = me.spawn(cx, &read_lsp_frame_task, (LspReadJob) { self.lsp.client, self.lsp.session })) {
+	if (catch err = cx.spawn(&read_lsp_frame_task, (LspReadJob) { self.lsp.client, self.lsp.session })) {
 		logging::error("cannot spawn LSP reader task: %s", err);
 	}
 }
@@ -482,8 +469,7 @@ fn void lsp_on_editor_changed(Workspace* self, Cx* cx, Tab* tab) @private {
 fn void lsp_schedule_sync(Workspace* self, Cx* cx) @private {
 	if (!self.lsp.client || !self.lsp.client.is_ready()) return;
 	if ((ulong)self.lsp.sync_timer) cx.cancel_timer(self.lsp.sync_timer);
-	entity::Handle{Workspace} me = entity::current(cx);
-	self.lsp.sync_timer = me.send_after(cx, LSP_SYNC_DEBOUNCE, (WorkspaceMsg) { .kind = SYNC_LSP_DOCS });
+	self.lsp.sync_timer = cx.send_after(LSP_SYNC_DEBOUNCE, (WorkspaceMsg) { .kind = SYNC_LSP_DOCS });
 }
 
 fn void lsp_flush_dirty_tabs(Workspace* self, Cx* cx) @private {
@@ -526,7 +512,7 @@ fn void send_tab_did_open(Workspace* self, Cx* cx, Tab* tab) @private {
 fn void request_tab_completion(Workspace* self, Cx* cx, Tab* tab, String trigger_char) @private {
 	lsp_sync_tab_now(self, cx, tab);
 	kit::Editor* ed = tab.editor.get(cx)!!;
-	sz caret = primary_caret(ed);
+	sz caret = ed.caret();
 	lsp::Position pos = offset_to_lsp_position(&ed.buffer.text, caret);
 	@pool() {
 		String uri = lsp::path_to_uri(tmem, tab.path);
@@ -686,7 +672,7 @@ fn void apply_completion_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @priv
 	if (idx < 0) return;
 	Tab* active = &self.tabs[idx];
 	kit::Editor* ed = active.editor.get(cx)!!;
-	sz caret = primary_caret(ed);
+	sz caret = ed.caret();
 	sz from = word_prefix_start(&ed.buffer.text, caret);
 	if (ev.completions.len() > 0 && ev.completions[0].has_text_edit) {
 		sz edit_from = lsp_position_to_offset(&ed.buffer.text, ev.completions[0].text_edit_range.start);
@@ -733,28 +719,19 @@ fn Icon completion_kind_icon(int kind) {
 	}
 }
 
-<*
- Normalize whitespace and truncate an LSP completion detail signature to `max_chars` UTF-8 characters in `allocator`.
-*>
-fn String format_completion_detail(Allocator allocator, String raw, sz max_chars = MAX_COMPLETION_DETAIL_CHARS) {
+<* Normalize whitespace in an LSP completion detail signature to a single line in `allocator`. *>
+fn String format_completion_detail(Allocator allocator, String raw) {
 	String trimmed = raw.trim();
 	if (!trimmed.len) return "";
 	DString out;
 	out.init(allocator);
 	bool prev_space = false;
-	sz chars = 0;
 	sz i = 0;
-	bool truncated = false;
 	while (i < trimmed.len) {
 		char c = trimmed[i];
 		if (c == '\r' || c == '\n' || c == '\t' || c == ' ') {
 			if (!prev_space && out.len() > 0) {
-				if (chars >= max_chars) {
-					truncated = true;
-					break;
-				}
 				out.append_char(' ');
-				chars++;
 				prev_space = true;
 			}
 			i++;
@@ -762,21 +739,10 @@ fn String format_completion_detail(Allocator allocator, String raw, sz max_chars
 		}
 		prev_space = false;
 		sz next = next_utf8_char_end(trimmed, i);
-		if (chars >= max_chars) {
-			truncated = true;
-			break;
-		}
 		out.append(trimmed[i:next - i]);
-		chars++;
 		i = next;
 	}
-	String view = out.str_view().trim_right(" ");
-	String result;
-	if (truncated) {
-		result = string::format(allocator, "%s…", view);
-	} else {
-		result = view.copy(allocator);
-	}
+	String result = out.str_view().trim_right(" ").copy(allocator);
 	out.free();
 	return result;
 }
@@ -787,7 +753,7 @@ fn void collect_matching_completions(
 	String lower_prefix,
 	List{kit::Completion}* out
 ) @private {
-	sz limit = math::min(kit::COMPLETION_LIMIT, MAX_VISIBLE_COMPLETIONS);
+	sz limit = kit::COMPLETION_LIMIT;
 	for (int pass = 0; pass < 3 && out.len() < limit; pass++) {
 		List{lsp::CompletionItem*} bucket;
 		bucket.tinit();
@@ -916,32 +882,9 @@ fn void append_clamped_line(DString* out, String line, sz max_chars) @private {
 fn void jump_tab_to_position(Workspace* self, Cx* cx, Tab* tab, lsp::Position pos) @private {
 	tab.editor.@change(cx ; kit::Editor* ed) {
 		sz offset = lsp_position_to_offset(&ed.buffer.text, pos);
-		ed.set_caret(offset);
-		reveal_editor_caret(ed, cx);
+		ed.select(offset, offset);
 	};
-	tab.syntax.pending_reveal = true;
 	cx.focus(tab.editor);
-}
-
-fn void reveal_editor_caret(kit::Editor* ed, Cx* cx) @private {
-	if (!ed.row_height || ed.rows.len() != ed.buffer.text.line_count()) return;
-	sz caret = primary_caret(ed);
-	rope::Rope* r = &ed.buffer.text;
-	sz line = r.line_of(caret);
-	sz line_start = r.line_start(line);
-	sz line_end = line + 1 < r.line_count() ? r.line_start(line + 1) - 1 : r.len();
-	@pool() {
-		String line_text = r.copy(tmem, line_start, line_end);
-		Style st = {
-			.font = ed.font,
-			.font_size = ed.font_size ?: cx.theme().font_size.md,
-			.line_height = ed.look.own_box ? ed.look.box.line_height : 0,
-		};
-		float wrap_w = ed.wrap_width > 0 ? ed.wrap_width : float::inf;
-		TextLayout layout = cx.app.layout_text(line_text, wrap_w, st);
-		float[<2>] p = layout.position_of(caret - line_start);
-		ed.scroll.reveal(ed.text_left + p.x, ed.text_top + ed.rows.top(line) + p.y, 2, ed.row_height);
-	};
 }
 
 fn void clear_diagnostic_map(HashMap{String, List{lsp::Diagnostic}}* map) @private {

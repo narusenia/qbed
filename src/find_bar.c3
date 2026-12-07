@@ -227,10 +227,8 @@ fn void Workspace.submit_go_to_line(&self, Cx* cx) {
 		sz line_start = r.line_start(target_line);
 		sz line_end = target_line + 1 < lines ? r.line_start(target_line + 1) - 1 : r.len();
 		sz offset = utf8_column_offset(r, line_start, line_end, col - 1);
-		ed.set_caret(offset);
-		reveal_editor_caret(ed, cx);
+		ed.select(offset, offset);
 	};
-	tab.syntax.pending_reveal = true;
 	self.goto_open = false;
 	self.set_status("");
 	cx.focus(tab.editor);
@@ -251,13 +249,9 @@ fn void render_find_bar(Workspace* self, Cx* cx, Theme* t, Tab* active) @private
 	String query = self.find_input.get(cx)!!.text();
 	FindSummary summary;
 	if (query.len) {
-		sz sel_start = 0;
-		sz sel_end = 0;
-		if (ed.selections.len()) {
-			kit::Selection s = ed.selections[ed.primary];
-			sel_start = math::min(s.anchor, s.caret);
-			sel_end = math::max(s.anchor, s.caret);
-		}
+		kit::Selection s = ed.selection();
+		sz sel_start = math::min(s.anchor, s.caret);
+		sz sel_end = math::max(s.anchor, s.caret);
 		summary = summarize_find_matches(ed.text(tmem), query, sel_start, sel_end, self.find_case_sensitive);
 	}
 
@@ -385,28 +379,21 @@ fn void step_find_match(Workspace* self, Cx* cx, bool forward, bool stay_on_curr
 	@pool() {
 		kit::Editor* ed = tab.editor.get(cx)!!;
 		String text = ed.text(tmem);
-		sz from = 0;
-		if (ed.selections.len()) {
-			kit::Selection s = ed.selections[ed.primary];
-			sz low = math::min(s.anchor, s.caret);
-			sz high = math::max(s.anchor, s.caret);
-			from = forward ? (stay_on_current ? low : high) : low;
-		}
+		kit::Selection s = ed.selection();
+		sz low = math::min(s.anchor, s.caret);
+		sz high = math::max(s.anchor, s.caret);
+		sz from = forward ? (stay_on_current ? low : high) : low;
 		FindMatch? m = find_match(text, query, from, self.find_case_sensitive, forward);
 		if (catch m) return;
 		tab.editor.@change(cx ; kit::Editor* e) {
-			e.selections.clear();
-			e.selections.push({ .anchor = m.start, .caret = m.end });
-			e.primary = 0;
-			reveal_editor_caret(e, cx);
+			e.select(m.start, m.end);
 		};
-		tab.syntax.pending_reveal = true;
 	};
 }
 
 fn String single_line_selection(kit::Editor* ed) @private {
-	if (!ed || !ed.selections.len()) return "";
-	kit::Selection s = ed.selections[ed.primary];
+	if (!ed) return "";
+	kit::Selection s = ed.selection();
 	sz a = math::min(s.anchor, s.caret);
 	sz b = math::max(s.anchor, s.caret);
 	if (b <= a || b - a > 128) return "";

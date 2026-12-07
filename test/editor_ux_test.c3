@@ -70,10 +70,12 @@ fn void completion_popup_look_and_detail_formatting_stay_compact() {
 
 		String long_sig = qbed::format_completion_detail(
 			tmem,
+			"fn entity::Handle{Workspace} create_workspace(App* app,\n\tFontId font = 0, String path = \"\")"
+		);
+		test::eq(
+			long_sig,
 			"fn entity::Handle{Workspace} create_workspace(App* app, FontId font = 0, String path = \"\")"
 		);
-		test::@check(long_sig.ends_with("…"));
-		test::@check(long_sig.len <= qbed::MAX_COMPLETION_DETAIL_CHARS + 4);
 	};
 }
 

@@ -38,7 +38,6 @@ struct TabSyntax {
 	bool lsp_opened; // true after textDocument/didOpen was sent to the active server
 	long lsp_version; // monotonic LSP document version
 	bool lsp_dirty; // buffer changed since last didChange
-	bool pending_reveal; // reveal caret on next render once rows are measured
 }
 
 <* One open file (or untitled buffer) represented as a closable document tab in a workspace dock. *>
@@ -278,9 +277,8 @@ fn bool is_binary_data(char[] data) {
 
 <* One-based line and UTF-8 character column of `editor`'s primary caret. *>
 fn CaretPosition caret_position(kit::Editor* editor) {
-	if (!editor.selections.len()) return { 1, 1 };
 	rope::Rope* r = &editor.buffer.text;
-	sz caret = editor.selections[editor.primary].caret;
+	sz caret = editor.caret();
 	sz line = r.line_of(caret);
 	sz start = r.line_start(line);
 	sz col = 1;
@@ -1153,7 +1151,7 @@ fn void Workspace.render(&self, Cx* cx) {
 		sz dock_idx = find_tab_by_dock_panel(self, dock.active);
 		if (dock_idx >= 0 && dock_idx != self.active) {
 			self.active = dock_idx;
-			if (try ft = self.tree.get(cx)) {
+			if (try ft = self.tree.peek(cx)) {
 				ft.set_active(self.tabs[dock_idx].path);
 				(void)self.tree.notify(cx);
 			}
@@ -1171,11 +1169,6 @@ fn void Workspace.render(&self, Cx* cx) {
 		if (mod) {
 			any_modified = true;
 			modified_count++;
-		}
-		if (tab.syntax && tab.syntax.pending_reveal && ed.row_height > 0
-			&& ed.rows.len() == ed.buffer.text.line_count()) {
-			reveal_editor_caret(ed, cx);
-			tab.syntax.pending_reveal = false;
 		}
 		sync_dock_document_tab(self, dock, (sz)i, mod);
 	}
