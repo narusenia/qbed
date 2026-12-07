@@ -84,8 +84,6 @@ struct Workspace {
 	usz settings_tab;
 	Scroll settings_scroll;
 	Scroll settings_keymap_scroll;
-	bool problems_hovered;
-	bool output_hovered;
 	int last_dock_active; // last `dock.active` observed so clicks/drags on dock document tabs sync `active`
 	bool watch_settings;
 	TimerId settings_timer;
@@ -124,14 +122,11 @@ fn entity::Handle{Workspace} create_workspace(
 	bool watch_settings = false
 ) {
 	kit::FileTree ft = kit::file_tree(root_dir);
-	ft.skin = &workspace_file_tree_skin;
+	ft.look_of = &workspace_file_tree_look;
 	if (path.len) ft.set_active(path);
 
-	kit::CommandPalette pal = kit::command_palette(
-		app,
-		{ .row_height = WORKSPACE_PALETTE_ROW_HEIGHT, .top_offset = 48 }
-	);
-	pal.skin = &workspace_palette_skin;
+	kit::CommandPalette pal = kit::command_palette(app);
+	pal.look_of = &workspace_palette_look;
 
 	kit::TextField find_tf = kit::text_field(placeholder: "Find in file…", width: 220);
 	find_tf.look_of = &inline_field_look;
@@ -139,7 +134,7 @@ fn entity::Handle{Workspace} create_workspace(
 	goto_tf.look_of = &inline_field_look;
 
 	kit::MenuBar menu = kit::menu_bar();
-	menu.skin = &workspace_menu_skin;
+	menu.look_of = &workspace_menu_look;
 
 	kit::Dock dock = make_dock_base();
 	Workspace ws = {
@@ -571,12 +566,6 @@ fn void Workspace.close_active_tab(&self, Cx* cx) {
 	}
 	self.request_close(cx);
 }
-
-<* Track pointer hover over the Problems panel so its scrollbar only appears while hovered. *>
-fn void Workspace.set_problems_hovered(&self, Cx* cx, bool over) => self.problems_hovered = over;
-
-<* Track pointer hover over the Output panel so its scrollbar only appears while hovered. *>
-fn void Workspace.set_output_hovered(&self, Cx* cx, bool over) => self.output_hovered = over;
 
 <* Close the window, or ask first if any open tab has unsaved changes. *>
 fn void Workspace.request_close(&self, Cx* cx) {
@@ -1239,7 +1228,7 @@ fn void Workspace.render(&self, Cx* cx) {
 	cx.@div(root_style) {
 		render_title_bar(self, cx, active, active_modified);
 		cx.view(self.bar);
-		headless::@dock(cx, self.dock, workspace_dock_look(t) ; String id) {
+		kit::@dock(cx, self.dock, look_of: &workspace_dock_look ; String id) {
 			switch (id) {
 				case PANEL_FILES: render_files_panel(self, cx, t);
 				case PANEL_EDITOR: render_empty_editor(self, cx, t);
@@ -1249,10 +1238,7 @@ fn void Workspace.render(&self, Cx* cx) {
 			}
 		};
 		render_status_bar(self, cx, dock, active, active_ed, t, active_modified);
-		kit::ToastLook toast_look = workspace_toast_look(t);
-		kit::@toasts(cx, self.toaster, WORKSPACE_TOAST_STACK ; kit::Toast* toast) {
-			kit::toast_card(cx, self.toaster, toast, toast_look);
-		};
+		kit::toasts(cx, self.toaster, WORKSPACE_TOAST_STACK, look_of: &workspace_toast_look);
 		cx.view(self.palette);
 		if (self.settings_open) render_settings_modal(self, cx, t);
 		if (self.pending != NONE) render_unsaved_dialog(self, cx, t, modified_count);
@@ -1546,7 +1532,7 @@ fn void render_title_bar(Workspace* self, Cx* cx, Tab* active, bool active_modif
 	Theme* t = cx.theme();
 	String workspace_label = self.root_dir.len ? file_name(self.root_dir) : "qbed";
 	String document_label = active ? display_path(active.path, self.root_dir) : "";
-	headless::TitleBarLook look = workspace_title_bar_look(t);
+	kit::TitleBarLook look = workspace_title_bar_look(t);
 	headless::TitleBar bar = {
 		.title = workspace_label,
 		.detail = document_label,
@@ -1783,17 +1769,15 @@ fn void render_document_pane(Workspace* self, Cx* cx, Theme* t, kit::Dock* dock,
 }
 
 fn void render_problems_panel(Workspace* self, Cx* cx, Theme* t) @private {
-	// shortcut: qbui gap Scroll bars cannot auto-hide while resting or be hidden, remove when qbui has it
-	bool show_bar = self.problems_hovered || self.problems_scroll.hover != 0;
 	Style scroll_style = {
 		.flex = COLUMN,
 		.grow = 1,
 		.bg = t.background,
 		.py = t.space,
 		.scroll = &self.problems_scroll,
-		.scroll_bar = { .width = 5, .color = show_bar ? t.muted.alpha(72) : t.background.alpha(1) },
+		.scroll_bar = { .width = 5, .color = t.muted.alpha(72), .mode = AUTO_HIDE },
 	};
-	cx.@div(scroll_style, cx.on_hover(&Workspace.set_problems_hovered)) {
+	cx.@div(scroll_style) {
 		sz shown = 0;
 		foreach (&tab : self.tabs) {
 			if (!tab.syntax || !tab.syntax.diagnostics.len()) continue;
@@ -1861,7 +1845,6 @@ fn bool is_open_in_tabs(Workspace* self, String fs_path) @private {
 }
 
 fn void render_output_panel(Workspace* self, Cx* cx, Theme* t) @private {
-	bool show_bar = self.output_hovered || self.output_scroll.hover != 0;
 	Style scroll_style = {
 		.flex = COLUMN,
 		.grow = 1,
@@ -1869,9 +1852,9 @@ fn void render_output_panel(Workspace* self, Cx* cx, Theme* t) @private {
 		.px = t.space * 3,
 		.py = t.space * 2,
 		.scroll = &self.output_scroll,
-		.scroll_bar = { .width = 5, .color = show_bar ? t.muted.alpha(72) : t.background.alpha(1) },
+		.scroll_bar = { .width = 5, .color = t.muted.alpha(72), .mode = AUTO_HIDE },
 	};
-	cx.@div(scroll_style, cx.on_hover(&Workspace.set_output_hovered)) {
+	cx.@div(scroll_style) {
 		if (!self.output.len()) {
 			cx.text("No output yet.", { .color = t.muted, .font_size = t.font_size.sm });
 		} else {

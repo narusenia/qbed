@@ -108,7 +108,7 @@ fn void render_settings_appearance_tab(Workspace* self, Cx* cx, Theme* t) @priva
 		.gap = t.space * 4,
 		.p = t.space * 4,
 		.scroll = &self.settings_scroll,
-		.scroll_bar = { .width = 4, .color = t.muted.alpha(56) },
+		.scroll_bar = { .width = 4, .color = t.muted.alpha(56), .mode = AUTO_HIDE },
 	};
 	cx.@div(scroll_box) {
 		cx.@div({ .flex = ROW, .align = CENTER, .justify = SPACE_BETWEEN, .gap = t.space * 3 }) {
@@ -215,7 +215,7 @@ fn void render_settings_keymap_tab(Workspace* self, Cx* cx, Theme* t) @private {
 		.grow = 1,
 		.py = t.space * 2,
 		.scroll = &self.settings_keymap_scroll,
-		.scroll_bar = { .width = 4, .color = t.muted.alpha(56) },
+		.scroll_bar = { .width = 4, .color = t.muted.alpha(56), .mode = AUTO_HIDE },
 	};
 	cx.@div(scroll_box) {
 		foreach (spec : WORKSPACE_COMMANDS) {
