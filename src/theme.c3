@@ -1,6 +1,6 @@
 // qbed's quiet Zed-like light and dark themes, syntax palettes, and the look of its code editor.
 module qbed;
-import qbed::syntax, qbui, qbui::kit, qbui::kit::headless;
+import qbed::syntax, qbui, qbui::kit;
 
 <* Code font size in logical pixels. *>
 const float EDITOR_FONT_SIZE = 13;
@@ -135,22 +135,5 @@ fn kit::TextLook completion_look(Theme* t) {
 		},
 		.text = t.text,
 		.selection = t.hover,
-	};
-}
-
-<*
- Quiet Zed-like splitter skin: draws a crisp 1px divider centered inside the 5px resize grip, lighting up in the accent
- color on hover or drag.
-*>
-fn void workspace_split_skin(kit::Split* self, Cx* cx) {
-	Theme* t = cx.theme();
-	Style grip = { .flex = self.vertical ? COLUMN : ROW, .justify = CENTER, .bg = t.surface };
-	headless::@splitter(cx, self, grip ; bool active) {
-		Color line = active ? t.primary : t.border;
-		if (self.vertical) {
-			cx.box({ .h = 1, .bg = line });
-		} else {
-			cx.box({ .w = 1, .bg = line });
-		}
 	};
 }

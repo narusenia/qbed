@@ -1,13 +1,10 @@
-// Multi-tab workspace view: custom title bar, collapsible file tree sidebar, tab strip, code editors,
-// menus, status bar, and unsaved-changes confirmation.
+// Multi-tab workspace view: custom title bar, dockable panels (files, editor, problems, output), tab strip,
+// code editors, menus, status bar, and unsaved-changes confirmation.
 module qbed;
 import kit_candidates::lsp, qbed::logging, qbed::syntax, qbui, qbui::kit, qbui::entity, rope, std::collections::list, std::io::file, std::io::path, std::os::env;
 
-<* Height of the top tab strip, custom title bar and matching sidebar header, in logical pixels. *>
+<* Height of the top tab strip and custom title bar, in logical pixels. *>
 const float TAB_BAR_HEIGHT = kit::TAB_STRIP_HEIGHT;
-
-<* Default width of the left file tree sidebar, in logical pixels. *>
-const float SIDEBAR_WIDTH = 230;
 
 <* What was waiting on the user's answer to the unsaved-changes dialog. *>
 enum PendingAction {
@@ -50,7 +47,16 @@ struct Tab {
 	TabSyntax* syntax; // heap-allocated so its address stays stable across `Workspace.tabs` resizes
 }
 
-<* The main view of a qbed window: title bar, optional workspace folder, file tree sidebar, open tabs and status bar. *>
+<* Identifies a diagnostic row clicked in the Problems panel. *>
+struct ProblemClick {
+	ulong tab_id; // non-zero for an open tab, 0 for an unopened file in `LspState.diagnostic_uris`
+	sz uri_index; // index into `LspState.diagnostic_uris` when `tab_id == 0`
+	sz diag_index; // index into the target tab's or URI's diagnostic list
+}
+
+<*
+ The main view of a qbed window: title bar, dockable panels (files, editor, problems, output), open tabs and status bar.
+*>
 struct Workspace {
 	entity::Handle{Workspace} handle; // self handle passed to editor gutter markers
 	List{Tab} tabs;
@@ -60,13 +66,16 @@ struct Workspace {
 	bool wrap; // line wrap setting shared by editors in this workspace
 	syntax::SyntaxEngine* syntax; // heap-allocated so tab highlight callbacks hold a stable pointer
 	entity::Handle{kit::MenuBar} bar;
-	entity::Handle{kit::Split} sidebar;
+	entity::Handle{kit::Dock} dock;
 	entity::Handle{kit::FileTree} tree;
 	entity::Handle{kit::CommandPalette} palette;
 	PaletteMode palette_mode;
 	List{CommandId} palette_commands; // parallels items shown in COMMANDS mode
 	List{WorkspaceFile} palette_files; // parallels items shown in FILES mode
 	Scroll tab_scroll; // horizontal scroll for the tab strip
+	Scroll problems_scroll; // vertical scroll for the Problems panel
+	Scroll output_scroll; // vertical scroll for the Output panel
+	DString output; // workspace activity log shown in the Output panel
 	String root_dir; // heap path of the open workspace folder; empty when none
 	String status; // heap transient message for the status bar; empty when none
 	bool status_error; // true when `status` describes a failure
@@ -77,8 +86,9 @@ struct Workspace {
 }
 
 <*
- Create a workspace entity in `app`. When `root_dir` is given, the sidebar opens on that folder; when `path` or `text`
- is given (or no folder is open), an initial tab is opened holding `text` from `path`.
+ Create a workspace entity in `app`. When `root_dir` is given, the file tree loads that folder; when `path` or `text`
+ is given (or no folder is open), an initial tab is opened holding `text` from `path`. `layout_json` restores a
+ previously saved dock layout, falling back to `DEFAULT_LAYOUT` when empty or invalid.
 *>
 fn entity::Handle{Workspace} create_workspace(
 	App* app,
@@ -86,12 +96,9 @@ fn entity::Handle{Workspace} create_workspace(
 	String path = "",
 	String text = "",
 	String root_dir = "",
-	bool enable_lsp = true
+	bool enable_lsp = true,
+	String layout_json = ""
 ) {
-	kit::Split split = kit::split(SIDEBAR_WIDTH, min: 150, min_other: 280);
-	split.skin = &workspace_split_skin;
-	split.collapsed = !root_dir.len;
-
 	kit::FileTree ft = kit::file_tree(root_dir);
 	if (path.len) ft.set_active(path);
 
@@ -101,7 +108,7 @@ fn entity::Handle{Workspace} create_workspace(
 		.font = font,
 		.wrap = true,
 		.bar = entity::create(app, kit::menu_bar()),
-		.sidebar = entity::create(app, split),
+		.dock = entity::create(app, make_dock(layout_json)),
 		.tree = entity::create(app, ft),
 		.palette = entity::create(app, kit::command_palette(app)),
 		.follows_system_theme = true,
@@ -109,6 +116,7 @@ fn entity::Handle{Workspace} create_workspace(
 	ws.tabs.init(mem);
 	ws.palette_commands.init(mem);
 	ws.palette_files.init(mem);
+	ws.output.init(mem);
 	ws.lsp.init(enable_lsp);
 	ws.syntax = alloc::new(mem, syntax::SyntaxEngine);
 	ws.syntax.init(mem);
@@ -124,7 +132,7 @@ fn entity::Handle{Workspace} create_workspace(
 	return h;
 }
 
-<* Free the workspace's owned strings, syntax engine, LSP session and tab list. *>
+<* Free the workspace's owned strings, syntax engine, LSP session, output log and tab list. *>
 fn void Workspace.free(&self) {
 	self.lsp.free();
 	foreach (&tab : self.tabs) {
@@ -139,6 +147,7 @@ fn void Workspace.free(&self) {
 	self.palette_commands.free();
 	free_workspace_files(&self.palette_files);
 	self.palette_files.free();
+	self.output.free();
 	if (self.root_dir.ptr) self.root_dir.free(mem);
 	if (self.status.ptr) self.status.free(mem);
 }
@@ -227,6 +236,13 @@ fn void Workspace.set_status(&self, String message, bool is_error = false) {
 	self.status_error = is_error;
 }
 
+<* Append one line to the workspace's Output panel log. *>
+fn void Workspace.append_output(&self, String line) {
+	if (!line.len) return;
+	self.output.append_string(line);
+	self.output.append_char('\n');
+}
+
 <* Open a new empty untitled tab and focus its editor. *>
 fn void Workspace.new_file(&self, Cx* cx) {
 	if (self.pending != NONE) return;
@@ -234,6 +250,7 @@ fn void Workspace.new_file(&self, Cx* cx) {
 	self.tabs.push(tab);
 	self.active = self.tabs.len() - 1;
 	sync_tree_active(self, cx);
+	ensure_panel_shown(self, cx, PANEL_EDITOR);
 	self.set_status("");
 	cx.focus(tab.editor);
 }
@@ -250,6 +267,7 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 		if (existing >= 0) {
 			self.active = existing;
 			sync_tree_active(self, cx);
+			ensure_panel_shown(self, cx, PANEL_EDITOR);
 			self.set_status("");
 			cx.focus(self.tabs[existing].editor);
 			return true;
@@ -257,11 +275,13 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 		char[]? data = file::load_temp(target);
 		if (catch err = data) {
 			logging::error("cannot read %s: %s", target, err);
+			self.append_output(string::tformat("cannot read %s: %s", target, err));
 			self.set_status(string::tformat("Cannot read %s: %s", file_name(target), err), is_error: true);
 			return false;
 		}
 		if (is_binary_data(data)) {
 			logging::warn("refusing to open binary file %s", target);
+			self.append_output(string::tformat("refused binary file %s", target));
 			self.set_status(string::tformat("Cannot open binary file %s", file_name(target)), is_error: true);
 			return false;
 		}
@@ -279,8 +299,10 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 		}
 		lsp_tab_opened(self, cx, &self.tabs[self.active]);
 		sync_tree_active(self, cx);
+		ensure_panel_shown(self, cx, PANEL_EDITOR);
 		self.set_status("");
 		logging::info("opened %s", target);
+		self.append_output(string::tformat("opened %s", target));
 	};
 	cx.focus(self.active_editor());
 	return true;
@@ -300,6 +322,7 @@ fn void Workspace.select_tab(&self, Cx* cx, usz index) {
 	if (self.pending != NONE || index >= (usz)self.tabs.len()) return;
 	self.active = (sz)index;
 	sync_tree_active(self, cx);
+	ensure_panel_shown(self, cx, PANEL_EDITOR);
 	cx.focus(self.tabs[self.active].editor);
 }
 
@@ -331,11 +354,12 @@ fn bool Workspace.open_folder(&self, Cx* cx, String dir) {
 		}
 		replace_string(&self.root_dir, target);
 		lsp_restart_for_root(self, cx);
-		self.sidebar.@change(cx ; kit::Split* s) {
-			s.collapsed = false;
+		self.dock.@change(cx ; kit::Dock* d) {
+			dock_reveal_files(d);
 		};
 		self.set_status("");
 		logging::info("opened folder %s", target);
+		self.append_output(string::tformat("opened folder %s", target));
 	};
 	return true;
 }
@@ -476,11 +500,61 @@ fn void Workspace.edit(&self, Cx* cx, kit::EditorAction action) {
 <* Whether the workspace's command palette or file search modal is currently open. *>
 fn bool Workspace.palette_open(&self, Cx* cx) => self.palette.get(cx)!!.open;
 
-<* Toggle the sidebar panel open or collapsed. *>
+<* Toggle the Files panel between its own left split and parked behind the Editor tab. *>
 fn void Workspace.toggle_sidebar(&self, Cx* cx) {
 	if (self.pending != NONE) return;
-	self.sidebar.@change(cx ; kit::Split* s) {
-		s.collapsed = !s.collapsed;
+	self.dock.@change(cx ; kit::Dock* d) {
+		dock_toggle_files(d);
+	};
+}
+
+<* Toggle the bottom Problems/Output panels between a split under Editor and parked behind the Editor tab. *>
+fn void Workspace.toggle_bottom_panel(&self, Cx* cx) {
+	if (self.pending != NONE) return;
+	self.dock.@change(cx ; kit::Dock* d) {
+		dock_toggle_bottom(d);
+	};
+}
+
+<* Reset the workspace dock back to `DEFAULT_LAYOUT`. *>
+fn void Workspace.reset_layout(&self, Cx* cx) {
+	if (self.pending != NONE) return;
+	self.dock.@change(cx ; kit::Dock* d) {
+		d.load(DEFAULT_LAYOUT)!!;
+	};
+}
+
+<* Open and focus the diagnostic clicked in the Problems panel. *>
+fn void Workspace.open_problem(&self, Cx* cx, ProblemClick click) {
+	if (self.pending != NONE) return;
+	if (click.tab_id != 0) {
+		sz idx = find_tab_by_id(self, click.tab_id);
+		if (idx < 0 || !self.tabs[idx].syntax) return;
+		Tab* tab = &self.tabs[idx];
+		if (click.diag_index < 0 || click.diag_index >= tab.syntax.diagnostics.len()) return;
+		self.active = idx;
+		sync_tree_active(self, cx);
+		ensure_panel_shown(self, cx, PANEL_EDITOR);
+		lsp::Diagnostic* d = &tab.syntax.diagnostics[click.diag_index];
+		jump_tab_to_position(self, cx, tab, d.range.start);
+		self.set_status(d.message, is_error: d.severity == ERROR);
+		return;
+	}
+	if (click.uri_index < 0 || click.uri_index >= self.lsp.diagnostic_uris.len()) return;
+	@pool() {
+		String uri = self.lsp.diagnostic_uris[click.uri_index];
+		List{lsp::Diagnostic}? list = self.lsp.diagnostics.get(uri);
+		if (catch list) return;
+		if (click.diag_index < 0 || click.diag_index >= list.len()) return;
+		lsp::Diagnostic* d = &list[click.diag_index];
+		lsp::Position pos = d.range.start;
+		lsp::DiagnosticSeverity sev = d.severity;
+		String msg = d.message.tcopy();
+		String fs_path = lsp::uri_to_path(tmem, uri);
+		if (!fs_path.len || !self.open_file(cx, fs_path)) return;
+		Tab* active = self.active_tab();
+		if (active) jump_tab_to_position(self, cx, active, pos);
+		self.set_status(msg, is_error: sev == ERROR);
 	};
 }
 
@@ -591,6 +665,8 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case NEXT_DIAGNOSTIC: self.next_diagnostic(cx);
 		case COMMAND_PALETTE: self.open_command_palette(cx);
 		case TOGGLE_SIDEBAR: self.toggle_sidebar(cx);
+		case TOGGLE_BOTTOM_PANEL: self.toggle_bottom_panel(cx);
+		case RESET_LAYOUT: self.reset_layout(cx);
 		case TOGGLE_WRAP: self.toggle_wrap(cx);
 		case DARK_THEME: self.use_dark_theme(cx);
 		case LIGHT_THEME: self.use_light_theme(cx);
@@ -672,7 +748,7 @@ fn void Workspace.context_menu(&self, Cx* cx) {
 	);
 }
 
-<* Render the workspace: title bar, menus, collapsible sidebar, tab strip, active editor, status bar and dialogs. *>
+<* Render the workspace: title bar, menus, dockable panels, status bar and dialogs. *>
 fn void Workspace.render(&self, Cx* cx) {
 	Theme* t = cx.theme();
 	bool any_modified = false;
@@ -706,9 +782,11 @@ fn void Workspace.render(&self, Cx* cx) {
 	cx.set_edited(any_modified);
 	cx.guard_close(any_modified ? cx.on_click(&Workspace.ask_close) : (On) { });
 
-	bool sidebar_open = !self.sidebar.get(cx)!!.collapsed;
+	kit::Dock* dock = self.dock.get(cx)!!;
+	bool sidebar_open = dock_panel_separate(dock, PANEL_FILES);
+	bool bottom_open = dock_bottom_open(dock);
 	bool pal_open = self.palette_open(cx);
-	set_menus(self, cx, t, sidebar_open, active != null, pal_open);
+	set_menus(self, cx, t, sidebar_open, bottom_open, active != null, pal_open);
 	kit::on_change(cx, self.tree, cx.on_click(&Workspace.open_tree_selection));
 	kit::on_change(cx, self.palette, cx.on_click(&Workspace.palette_confirmed));
 	kit::on_palette_dismiss(cx, self.palette, cx.on_click(&Workspace.palette_dismissed));
@@ -728,11 +806,12 @@ fn void Workspace.render(&self, Cx* cx) {
 	cx.@div(root_style) {
 		render_title_bar(self, cx, active, active_modified);
 		cx.view(self.bar);
-		kit::@split(cx, self.sidebar ; int side) {
-			if (side == 0) {
-				render_sidebar(self, cx, t);
-			} else {
-				render_editor_pane(self, cx, t, active, sidebar_open);
+		kit::@dock(cx, self.dock ; String id) {
+			switch (id) {
+				case PANEL_FILES: render_files_panel(self, cx, t);
+				case PANEL_EDITOR: render_editor_pane(self, cx, t, active);
+				case PANEL_PROBLEMS: render_problems_panel(self, cx, t);
+				default: render_output_panel(self, cx, t);
 			}
 		};
 		render_status_bar(self, cx, active, active_ed, t, active_modified);
@@ -836,6 +915,15 @@ fn void sync_tree_active(Workspace* self, Cx* cx) @private {
 	};
 }
 
+fn void ensure_panel_shown(Workspace* self, Cx* cx, String panel_id) @private {
+	kit::Dock* d = self.dock.get(cx)!!;
+	int p = d.find(panel_id);
+	if (p < 0 || d.nodes[d.panels[p].group].shown == p) return;
+	self.dock.@change(cx ; kit::Dock* dock) {
+		dock_show_panel(dock, panel_id);
+	};
+}
+
 fn bool save_tab_to(Workspace* self, Cx* cx, sz index, String path) @private {
 	Tab* tab = &self.tabs[index];
 	kit::Editor* e = tab.editor.get(cx)!!;
@@ -854,6 +942,9 @@ fn bool save_tab_to(Workspace* self, Cx* cx, sz index, String path) @private {
 	if (index == self.active) sync_tree_active(self, cx);
 	self.set_status("Saved");
 	logging::info("saved %s", tab.path);
+	@pool() {
+		self.append_output(string::tformat("saved %s", tab.path));
+	};
 	return true;
 }
 
@@ -975,10 +1066,18 @@ fn void forward_edit_to_palette_input(Workspace* self, Cx* cx, kit::EditorAction
 	};
 }
 
-fn void set_menus(Workspace* self, Cx* cx, Theme* t, bool sidebar_open, bool has_tab, bool pal_open) @private {
-	MenuItem[] file = build_menu_group(self, cx, t, FILE, sidebar_open, has_tab, pal_open);
-	MenuItem[] edit = build_menu_group(self, cx, t, EDIT, sidebar_open, has_tab, pal_open);
-	MenuItem[] view = build_menu_group(self, cx, t, VIEW, sidebar_open, has_tab, pal_open);
+fn void set_menus(
+	Workspace* self,
+	Cx* cx,
+	Theme* t,
+	bool sidebar_open,
+	bool bottom_open,
+	bool has_tab,
+	bool pal_open
+) @private {
+	MenuItem[] file = build_menu_group(self, cx, t, FILE, sidebar_open, bottom_open, has_tab, pal_open);
+	MenuItem[] edit = build_menu_group(self, cx, t, EDIT, sidebar_open, bottom_open, has_tab, pal_open);
+	MenuItem[] view = build_menu_group(self, cx, t, VIEW, sidebar_open, bottom_open, has_tab, pal_open);
 	cx.set_menu_bar(
 		{
 			{ .label = "File", .items = file },
@@ -994,6 +1093,7 @@ fn MenuItem[] build_menu_group(
 	Theme* t,
 	CommandGroup group,
 	bool sidebar_open,
+	bool bottom_open,
 	bool has_tab,
 	bool pal_open
 ) @private {
@@ -1013,6 +1113,7 @@ fn MenuItem[] build_menu_group(
 		bool checked = false;
 		switch (spec.id) {
 			case TOGGLE_SIDEBAR: checked = sidebar_open;
+			case TOGGLE_BOTTOM_PANEL: checked = bottom_open;
 			case TOGGLE_WRAP: checked = self.wrap;
 			case DARK_THEME: checked = !self.follows_system_theme && t.dark;
 			case LIGHT_THEME: checked = !self.follows_system_theme && !t.dark;
@@ -1032,32 +1133,15 @@ fn MenuItem[] build_menu_group(
 	return out.array_view();
 }
 
-fn void render_sidebar(Workspace* self, Cx* cx, Theme* t) @private {
-	Style icon_btn = {
-		.w = 22,
-		.h = 22,
-		.align = CENTER,
-		.justify = CENTER,
-		.rounded = t.radius.sm,
-		.hover = { .bg = t.hover },
-		.cursor = POINTER,
-	};
-	String header = self.root_dir.len ? file_name(self.root_dir) : "Workspace";
-	cx.@div({ .flex = COLUMN, .grow = 1, .bg = t.surface }) {
-		cx.@div({ .flex = ROW, .align = CENTER, .h = TAB_BAR_HEIGHT, .px = t.space * 2.5f, .gap = t.space }) {
-			cx.text(header, { .color = t.text, .font_size = t.font_size.sm, .ellipsis = true, .grow = 1 });
-			cx.@div(icon_btn, cx.on_click(self.sidebar, kit::SplitToggle.TOGGLE)) {
-				cx.icon(Lucide.CHEVRON_LEFT, { .w = 13, .color = t.muted });
-			};
-		};
-		cx.box({ .h = 1, .bg = t.border });
+fn void render_files_panel(Workspace* self, Cx* cx, Theme* t) @private {
+	cx.@div({ .flex = COLUMN, .grow = 1, .bg = t.background }) {
 		cx.view(self.tree);
 	};
 }
 
-fn void render_editor_pane(Workspace* self, Cx* cx, Theme* t, Tab* active, bool sidebar_open) @private {
+fn void render_editor_pane(Workspace* self, Cx* cx, Theme* t, Tab* active) @private {
 	cx.@div({ .flex = COLUMN, .grow = 1, .bg = t.background }) {
-		render_tab_bar(self, cx, t, sidebar_open);
+		render_tab_bar(self, cx, t);
 		cx.box({ .h = 1, .bg = t.border });
 		if (active) {
 			cx.@div(
@@ -1074,16 +1158,7 @@ fn void render_editor_pane(Workspace* self, Cx* cx, Theme* t, Tab* active, bool 
 	};
 }
 
-fn void render_tab_bar(Workspace* self, Cx* cx, Theme* t, bool sidebar_open) @private {
-	Style icon_btn = {
-		.w = 24,
-		.h = 24,
-		.align = CENTER,
-		.justify = CENTER,
-		.rounded = t.radius.sm,
-		.hover = { .bg = t.hover },
-		.cursor = POINTER,
-	};
+fn void render_tab_bar(Workspace* self, Cx* cx, Theme* t) @private {
 	kit::TabItem[] items = mem::temp_array(kit::TabItem, self.tabs.len());
 	foreach (i, &tab : self.tabs) {
 		items[i] = {
@@ -1095,14 +1170,6 @@ fn void render_tab_bar(Workspace* self, Cx* cx, Theme* t, bool sidebar_open) @pr
 	}
 
 	cx.@div({ .flex = ROW, .align = CENTER, .h = TAB_BAR_HEIGHT, .bg = t.surface }) {
-		if (!sidebar_open) {
-			cx.@div({ .flex = ROW, .align = CENTER, .px = t.space }) {
-				cx.@div(icon_btn, cx.on_click(self.sidebar, kit::SplitToggle.TOGGLE)) {
-					cx.icon(Lucide.PANEL_LEFT, { .w = 14, .color = t.muted });
-				};
-			};
-			cx.box({ .w = 1, .h = TAB_BAR_HEIGHT, .bg = t.border });
-		}
 		kit::@tab_strip(
 			cx,
 			items,
@@ -1112,6 +1179,104 @@ fn void render_tab_bar(Workspace* self, Cx* cx, Theme* t, bool sidebar_open) @pr
 			&Workspace.request_close_tab,
 			on_add: cx.on_click(&Workspace.new_file)
 		);
+	};
+}
+
+fn void render_problems_panel(Workspace* self, Cx* cx, Theme* t) @private {
+	Style scroll_style = {
+		.flex = COLUMN,
+		.grow = 1,
+		.bg = t.background,
+		.py = t.space,
+		.scroll = &self.problems_scroll,
+		.scroll_bar = { .width = 6, .color = t.muted.alpha(72) },
+	};
+	cx.@div(scroll_style) {
+		sz shown = 0;
+		foreach (&tab : self.tabs) {
+			if (!tab.syntax || !tab.syntax.diagnostics.len()) continue;
+			String file_label = display_path(tab.path, self.root_dir);
+			foreach (di, &d : tab.syntax.diagnostics) {
+				render_problem_row(cx, t, d, file_label, { .tab_id = tab.id, .diag_index = di });
+				shown++;
+			}
+		}
+		@pool() {
+			foreach (ui, uri : self.lsp.diagnostic_uris) {
+				String fs_path = lsp::uri_to_path(tmem, uri);
+				if (is_open_in_tabs(self, fs_path)) continue;
+				List{lsp::Diagnostic}? list = self.lsp.diagnostics.get(uri);
+				if (catch list) continue;
+				if (!list.len()) continue;
+				String file_label = display_path(fs_path, self.root_dir);
+				foreach (di, &d : list) {
+					render_problem_row(cx, t, d, file_label, { .uri_index = ui, .diag_index = di });
+					shown++;
+				}
+			}
+		};
+		if (!shown) {
+			cx.text(
+				"No problems.",
+				{ .px = t.space * 3, .py = t.space, .color = t.muted, .font_size = t.font_size.sm }
+			);
+		}
+	};
+}
+
+fn void render_problem_row(Cx* cx, Theme* t, lsp::Diagnostic* d, String file_label, ProblemClick click) @private {
+	Style row_style = {
+		.flex = ROW,
+		.align = CENTER,
+		.gap = t.space * 2,
+		.px = t.space * 3,
+		.py = t.space,
+		.hover = { .bg = t.hover },
+		.cursor = POINTER,
+	};
+	Color color = diagnostic_color(t, d.severity);
+	Lucide icon = diagnostic_icon(d.severity);
+	cx.@div(row_style, cx.on_click(&Workspace.open_problem, click)) {
+		cx.icon(icon, { .w = 12, .color = color });
+		cx.text(d.message, { .color = t.text, .font_size = t.font_size.sm, .ellipsis = true, .grow = 1 });
+		cx.textf(
+			"%s:%d:%d",
+			file_label,
+			d.range.start.line + 1,
+			d.range.start.character + 1,
+			style: { .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
+		);
+	};
+}
+
+fn bool is_open_in_tabs(Workspace* self, String fs_path) @private {
+	if (!fs_path.len) return false;
+	String target_key = canonical_file_key(tmem, fs_path);
+	foreach (&tab : self.tabs) {
+		if (tab.path.len && canonical_file_key(tmem, tab.path) == target_key) return true;
+	}
+	return false;
+}
+
+fn void render_output_panel(Workspace* self, Cx* cx, Theme* t) @private {
+	Style scroll_style = {
+		.flex = COLUMN,
+		.grow = 1,
+		.bg = t.background,
+		.px = t.space * 3,
+		.py = t.space * 2,
+		.scroll = &self.output_scroll,
+		.scroll_bar = { .width = 6, .color = t.muted.alpha(72) },
+	};
+	cx.@div(scroll_style) {
+		if (!self.output.len()) {
+			cx.text("No output yet.", { .color = t.muted, .font_size = t.font_size.sm });
+		} else {
+			cx.text(
+				self.output.str_view(),
+				{ .font = self.font, .color = t.muted, .font_size = t.font_size.sm, .line_height = 1.4f }
+			);
+		}
 	};
 }
 

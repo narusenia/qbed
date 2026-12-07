@@ -78,14 +78,17 @@ fn int main(String[] args) {
 	app.draw_context_menus();
 
 	FontId mono = load_editor_font(&app);
-	entity::Handle{Workspace} ws = create_workspace(
-		&app,
-		mono,
-		path: target.path,
-		text: target.text,
-		root_dir: target.root_dir
-	);
+	entity::Handle{Workspace} ws;
 	@pool() {
+		String saved_layout = read_layout_file(tmem);
+		ws = create_workspace(
+			&app,
+			mono,
+			path: target.path,
+			text: target.text,
+			root_dir: target.root_dir,
+			layout_json: saved_layout
+		);
 		WindowOptions opts = {
 			.title = window_title(target.path, tmem, target.root_dir),
 			.width = 1200,
@@ -100,5 +103,8 @@ fn int main(String[] args) {
 	entity::Handle{kit::Editor} ed = ws.get(&app)!!.active_editor();
 	if (ed.generation) app.set_focus(ed.index, ed.generation);
 	app.run();
+	if (try w = ws.get(&app)) {
+		if (try d = w.dock.get(&app)) (void)save_dock_layout(d);
+	}
 	return 0;
 }

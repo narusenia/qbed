@@ -64,8 +64,7 @@ fn Element* find_tab_text(Element* e, String target) {
 
 fn Element* find_tree_text(Element* e, String target) {
 	if (!e) return null;
-	if (e.text == target && e.rect.x < qbed::SIDEBAR_WIDTH
-		&& e.rect.y >= kit::TITLE_BAR_HEIGHT + qbed::TAB_BAR_HEIGHT) return e;
+	if (e.text == target && e.rect.x < 250 && e.rect.y >= kit::TITLE_BAR_HEIGHT + qbed::TAB_BAR_HEIGHT) return e;
 	for (Element* c = e.first_child; c; c = c.next) {
 		Element* found = find_tree_text(c, target);
 		if (found) return found;
@@ -401,7 +400,7 @@ fn void workspace_folder_opens_sidebar_folds_tree_and_moves_between_tabs() {
 		defer app.free();
 		WorkspaceHandle ws = @open_workspace(&app, root_dir: root);
 
-		test::@check(!ws.get(&app)!!.sidebar.get(&app)!!.collapsed);
+		test::@check(qbed::dock_panel_separate(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 		test::eq(ws.get(&app)!!.tabs.len(), 0);
 		test::eq(app.window.title, "qbed_step2_workspace_dir — qbed");
 
@@ -535,13 +534,13 @@ fn void primary_b_toggles_sidebar_panel() {
 	App app;
 	defer app.free();
 	WorkspaceHandle ws = @open_workspace(&app, text: "hello");
-	test::@check(ws.get(&app)!!.sidebar.get(&app)!!.collapsed);
+	test::@check(qbed::dock_panel_separate(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 
 	press_primary(&app, 'b');
-	test::@check(!ws.get(&app)!!.sidebar.get(&app)!!.collapsed);
+	test::@check(!qbed::dock_panel_separate(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 
 	press_primary(&app, 'b');
-	test::@check(ws.get(&app)!!.sidebar.get(&app)!!.collapsed);
+	test::@check(qbed::dock_panel_separate(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 }
 
 fn void workspace_opens_qbed_repo_and_moves_between_source_files() {
@@ -623,13 +622,14 @@ fn void workspace_title_bar_shows_folder_and_file_and_open_folder_loads_sidebar(
 		App app;
 		defer app.free();
 		WorkspaceHandle ws = @open_workspace(&app);
-		test::@check(ws.get(&app)!!.sidebar.get(&app)!!.collapsed);
+		press_primary(&app, 'b');
+		test::@check(!qbed::dock_panel_separate(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 
-		// opening a folder expands the sidebar and updates the custom title bar
+		// opening a folder pops the Files panel back out and updates the custom title bar
 		Cx cx = { .app = &app, .entity = ws.index };
 		test::@check(ws.get(&app)!!.open_folder(&cx, root));
 		@step(&app);
-		test::@check(!ws.get(&app)!!.sidebar.get(&app)!!.collapsed);
+		test::@check(qbed::dock_panel_separate(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 		test::eq(ws.get(&app)!!.root_dir, (String)root);
 		test::eq(app.window_area(500, 16), WindowArea.DRAG);
 
@@ -688,11 +688,11 @@ fn void workspace_commands_can_be_run_from_the_command_palette() {
 		WorkspaceHandle ws = @open_workspace(&app, path: file_path, text: "alpha");
 
 		// View: Toggle Sidebar
-		test::@check(ws.get(&app)!!.sidebar.get(&app)!!.collapsed);
+		test::@check(qbed::dock_panel_separate(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 		press_primary(&app, 'p', shift: true);
 		type_text(&app, "toggle sidebar");
 		press(&app, ENTER);
-		test::@check(!ws.get(&app)!!.sidebar.get(&app)!!.collapsed);
+		test::@check(!qbed::dock_panel_separate(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
 
 		// View: Toggle Wrap Lines
 		test::@check(ws.get(&app)!!.wrap);

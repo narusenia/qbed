@@ -1,7 +1,7 @@
 // C3 language server (ccu-lsp) session for Workspace: lifecycle, document sync, diagnostics,
 // app-supplied editor completion, go to definition, and editor hover.
 module qbed;
-import kit_candidates::lsp, qbed::logging, qbed::syntax, qbui, qbui::entity, qbui::kit, rope, std::collections::list, std::collections::map, std::io::file, std::io::path, std::math, std::os::env, std::time;
+import kit_candidates::lsp, qbed::logging, qbed::syntax, qbui, qbui::entity, qbui::kit, rope, std::collections::list, std::collections::map, std::io::file, std::io::path, std::math, std::os::env, std::sort, std::time;
 
 <* Debounce delay before sending `textDocument/didChange` after typing. *>
 const Duration LSP_SYNC_DEBOUNCE = qbui::ms(150);
@@ -37,6 +37,7 @@ struct LspState {
 	bool start_failed; // avoids repeated spawn attempts when ccu-lsp is absent
 	TimerId sync_timer;
 	HashMap{String, List{lsp::Diagnostic}} diagnostics; // keyed by exact LSP URI
+	List{String} diagnostic_uris; // sorted owned URIs matching `diagnostics` keys for the Problems panel
 	long completion_req_id;
 	ulong completion_tab_id;
 	long definition_req_id;
@@ -55,6 +56,7 @@ struct DiagnosticCounts {
 fn void LspState.init(&self, bool enabled) {
 	self.enabled = enabled;
 	self.diagnostics.init(mem);
+	self.diagnostic_uris.init(mem);
 }
 
 <* Shut down any running language server and free all cached LSP state in `self`. *>
@@ -66,6 +68,8 @@ fn void LspState.free(&self) {
 	if (self.root_dir.ptr) self.root_dir.free(mem);
 	clear_diagnostic_map(&self.diagnostics);
 	self.diagnostics.free();
+	clear_diagnostic_uris(&self.diagnostic_uris);
+	self.diagnostic_uris.free();
 	*self = { };
 }
 
@@ -358,12 +362,14 @@ fn void lsp_ensure_started(Workspace* self, Cx* cx, String hint_path = "") @priv
 		if (catch err = client) {
 			self.lsp.start_failed = true;
 			logging::warn("cannot start ccu-lsp: %s", err);
+			self.append_output(string::tformat("cannot start ccu-lsp: %s", err));
 			return;
 		}
 		self.lsp.client = client;
 		self.lsp.session++;
 		replace_string(&self.lsp.root_dir, root);
 		logging::info("started ccu-lsp for %s", root.len ? root : "(no root)");
+		self.append_output(string::tformat("started ccu-lsp for %s", root.len ? root : "(no root)"));
 		spawn_next_lsp_read(self, cx);
 	};
 }
@@ -514,6 +520,7 @@ fn void apply_lsp_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 	switch (ev.kind) {
 		case INITIALIZED:
 			logging::info("ccu-lsp initialized");
+			self.append_output("ccu-lsp initialized");
 			foreach (&tab : self.tabs) {
 				if (is_lsp_tab(tab)) send_tab_did_open(self, cx, tab);
 			}
@@ -527,8 +534,12 @@ fn void apply_lsp_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 			apply_hover_event(self, cx, ev);
 		case SERVER_EXITED:
 			logging::warn("ccu-lsp process exited");
+			self.append_output("ccu-lsp process exited");
 		case ERROR:
 			logging::warn("ccu-lsp request %d error: %s", ev.request_id, ev.error_message);
+			@pool() {
+				self.append_output(string::tformat("ccu-lsp request %d error: %s", ev.request_id, ev.error_message));
+			};
 	}
 }
 
@@ -553,6 +564,7 @@ fn void apply_diagnostics_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @pri
 			foreach (&d : ev.diagnostics) copy.push(d.clone(mem));
 			self.lsp.diagnostics.set(ev.uri, copy);
 		}
+		rebuild_diagnostic_uris(&self.lsp);
 
 		foreach (&tab : self.tabs) {
 			if (!tab.path.len) continue;
@@ -727,6 +739,21 @@ fn void clear_diagnostic_map(HashMap{String, List{lsp::Diagnostic}}* map) @priva
 		list.free();
 	};
 	map.clear();
+}
+
+fn void clear_diagnostic_uris(List{String}* uris) @private {
+	foreach (u : *uris) u.free(mem);
+	uris.clear();
+}
+
+fn void rebuild_diagnostic_uris(LspState* lsp) @private {
+	clear_diagnostic_uris(&lsp.diagnostic_uris);
+	lsp.diagnostics.@each(; String uri, List{lsp::Diagnostic} list) {
+		if (list.len() > 0) lsp.diagnostic_uris.push(uri.copy(mem));
+	};
+	if (lsp.diagnostic_uris.len() > 1) {
+		quicksort(lsp.diagnostic_uris.array_view(), fn int (String a, String b) => a.compare_to(b));
+	}
 }
 
 fn sz word_prefix_start(rope::Rope* r, sz caret) @private {
