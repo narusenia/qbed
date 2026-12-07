@@ -156,8 +156,7 @@ fn void closing_with_unsaved_changes_asks_blocks_typing_and_cancels_on_escape() 
 	type_text(&app, "X");
 	test::@check(app.window.close_guard.deliver != null);
 
-	// shortcut: qbui gap No public close request for headless tests, remove when qbui has it
-	app.queue(app.window.close_guard);
+	app.request_close();
 	@step(&app);
 	test::eq(ws.get(&app)!!.pending, qbed::PendingAction.CLOSE);
 	test::@check(!app.window.close_asked);
@@ -192,8 +191,7 @@ fn void close_dialog_save_writes_file_and_closes_window() {
 
 		WorkspaceHandle ws = @open_workspace(&app, path: file_path, text: "orig");
 		type_text(&app, "new ");
-		// shortcut: qbui gap No public close request for headless tests, remove when qbui has it
-		app.queue(app.window.close_guard);
+		app.request_close();
 		@step(&app);
 
 		click_label(&app, "Save");
@@ -215,8 +213,7 @@ fn void close_dialog_discard_closes_without_saving() {
 
 		WorkspaceHandle ws = @open_workspace(&app, path: file_path, text: "keep");
 		type_text(&app, "drop ");
-		// shortcut: qbui gap No public close request for headless tests, remove when qbui has it
-		app.queue(app.window.close_guard);
+		app.request_close();
 		@step(&app);
 
 		click_label(&app, "Don't Save");

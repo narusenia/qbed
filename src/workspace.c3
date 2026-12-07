@@ -26,24 +26,20 @@ struct Workspace {
 	bool follows_system_theme; // true until the user picks light or dark explicitly
 }
 
-<*
- Create a workspace entity with its editor and menu bar in `app`, holding `text` from `path` (empty for untitled).
- Creates `Workspace` before `Editor` so `Workspace.render` updates `Editor.look` before `Editor.render` runs on theme
- changes.
-*>
+<* Create a workspace entity with its editor and menu bar in `app`, holding `text` from `path` (empty for untitled). *>
 fn entity::Handle{Workspace} create_workspace(App* app, FontId font = 0, String path = "", String text = "") {
-	// shortcut: qbui gap Editor.look cannot follow theme changes, remove when qbui has it
-	entity::Handle{Workspace} handle = entity::create(app, (Workspace) { .follows_system_theme = true });
 	kit::Editor code = kit::editor(text, font, EDITOR_FONT_SIZE);
-	code.look = editor_look(&app.theme);
-	code.completion_look = completion_look(&app.theme);
+	code.look_of = &editor_look;
+	code.completion_look_of = &completion_look;
 	code.complete_words = true;
 
-	Workspace* ws = handle.get(app)!!;
-	ws.editor = entity::create(app, code);
-	ws.bar = entity::create(app, kit::menu_bar());
+	Workspace ws = {
+		.editor = entity::create(app, code),
+		.bar = entity::create(app, kit::menu_bar()),
+		.follows_system_theme = true,
+	};
 	if (path.len) ws.set_path(path);
-	return handle;
+	return entity::create(app, ws);
 }
 
 <* Free the workspace's owned strings. *>
@@ -167,7 +163,7 @@ fn bool Workspace.write(&self, Cx* cx, bool ask) {
 fn void Workspace.open(&self, Cx* cx) {
 	if (self.pending != NONE) return;
 	if (self.editor.get(cx)!!.modified()) {
-		begin_confirmation(self, cx, OPEN);
+		self.pending = OPEN;
 		return;
 	}
 	choose_and_open(self, cx);
@@ -188,14 +184,14 @@ fn void Workspace.save_as(&self, Cx* cx) {
 <* Close the window, or ask first if the current file has unsaved changes. *>
 fn void Workspace.request_close(&self, Cx* cx) {
 	if (self.editor.get(cx)!!.modified()) {
-		begin_confirmation(self, cx, CLOSE);
+		self.pending = CLOSE;
 		return;
 	}
 	cx.close_window();
 }
 
 <* Close guard callback: ask before closing when there are unsaved changes. *>
-fn void Workspace.ask_close(&self, Cx* cx) => begin_confirmation(self, cx, CLOSE);
+fn void Workspace.ask_close(&self, Cx* cx) => self.pending = CLOSE;
 
 <* Save changes and continue the pending close or open action. *>
 fn void Workspace.confirm_save(&self, Cx* cx) {
@@ -212,11 +208,8 @@ fn void Workspace.confirm_discard(&self, Cx* cx) {
 	finish_pending(self, cx, action);
 }
 
-<* Dismiss the unsaved-changes dialog and return focus to the editor. *>
-fn void Workspace.cancel_pending(&self, Cx* cx) {
-	self.pending = NONE;
-	cx.focus(self.editor);
-}
+<* Dismiss the unsaved-changes dialog. *>
+fn void Workspace.cancel_pending(&self, Cx* cx) => self.pending = NONE;
 
 <* Forward an editor editing action from a menu item to the code editor. *>
 fn void Workspace.edit(&self, Cx* cx, kit::EditorAction action) {
@@ -281,9 +274,6 @@ fn void Workspace.context_menu(&self, Cx* cx) {
 fn void Workspace.render(&self, Cx* cx) {
 	Theme* t = cx.theme();
 	kit::Editor* e = self.editor.get(cx)!!;
-	// shortcut: qbui gap Editor.look cannot follow theme changes, remove when qbui has it
-	e.look = editor_look(t);
-	e.completion_look = completion_look(t);
 
 	bool modified = e.modified();
 	if (!modified && self.pending != NONE) self.pending = NONE;
@@ -302,12 +292,6 @@ fn void Workspace.render(&self, Cx* cx) {
 		render_status_bar(self, cx, e, t, modified);
 		if (self.pending != NONE && modified) render_unsaved_dialog(self, cx, t);
 	};
-}
-
-fn void begin_confirmation(Workspace* self, Cx* cx, PendingAction action) @private {
-	self.pending = action;
-	// shortcut: qbui gap Modal dialogs leak keys and text to views behind them, remove when qbui has it
-	cx.blur();
 }
 
 fn void finish_pending(Workspace* self, Cx* cx, PendingAction action) @private {
