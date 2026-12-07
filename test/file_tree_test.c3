@@ -56,16 +56,6 @@ fn void click_tree_label(App* app, String label) {
 module kit_file_tree_test @test;
 import kit_candidates, qbui, qbui::entity, std::io::file, std::io::path;
 
-fn void file_tree_icons_parse_cleanly_in_qbui() {
-	App app;
-	app.init(mem);
-	defer app.free();
-	foreach (icon : kit_candidates::FileTreeIcon::values) {
-		Icon parsed = app.icon(icon.svg)!!;
-		test::@check(parsed.id > 0);
-	}
-}
-
 fn void file_tree_sorts_directories_before_files_and_skips_git() {
 	@pool() {
 		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step2_tree_sort")!!;

@@ -105,7 +105,7 @@ macro void @tab_strip(
 							},
 							cx.on_click(close_fn, i)
 						) {
-							cx.icon(IconName.CLOSE, { .w = 10, .color = t.muted });
+							cx.icon(Lucide.X, { .w = 10, .color = t.muted });
 						};
 					};
 				};
@@ -115,7 +115,7 @@ macro void @tab_strip(
 		if (on_add.envelope) {
 			cx.@div({ .flex = ROW, .align = CENTER, .px = t.space }) {
 				cx.@div(add_btn, on_add) {
-					cx.icon(IconName.PLUS, { .w = 13, .color = t.muted });
+					cx.icon(Lucide.PLUS, { .w = 13, .color = t.muted });
 				};
 			};
 		}

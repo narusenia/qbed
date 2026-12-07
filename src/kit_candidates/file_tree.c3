@@ -11,20 +11,6 @@ const float FILE_TREE_INDENT = 14;
 <* Default font size for file tree row labels, in logical pixels. *>
 const float FILE_TREE_FONT_SIZE = 12;
 
-// shortcut: qbui gap Bundled icon set lacks file, folder and sidebar icons, remove when qbui has it
-<* Minimal 24 x 24 stroke icons used by FileTree rows until qbui ships a bundled workspace icon set. *>
-enum FileTreeIcon : (String svg) {
-	FOLDER {
-		`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7V18Q3 20 5 20H19Q21 20 21 18V9Q21 7 19 7H12L10 5H5Q3 5 3 7Z"/></svg>`
-	},
-	FOLDER_OPEN {
-		`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7V18Q3 20 5 20H18.5Q20 20 20.5 18.5L22 12Q22.3 10.5 20.8 10.5H7.2Q6 10.5 5.5 11.8L3.5 18.5"/><path d="M3 10.5V7Q3 5 5 5H10L12 7H19Q21 7 21 9V10.5"/></svg>`
-	},
-	FILE {
-		`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3H14L19 8V20Q19 21 18 21H6Q5 21 5 20V4Q5 3 6 3Z"/><path d="M14 3V8H19"/></svg>`
-	},
-}
-
 <* Visual sizing overrides for FileTree; zero fields use the defaults. *>
 struct FileTreeLook {
 	float row_height;
@@ -149,11 +135,11 @@ fn void FileTree.render(&self, Cx* cx) {
 		};
 		cx.@div(row_style, cx.on_click(&FileTree.click_row, (usz)idx)) {
 			if (entry.is_dir) {
-				cx.icon(entry.expanded ? IconName.CHEVRON_DOWN : IconName.CHEVRON_RIGHT, { .w = 12, .color = t.muted });
-				cx.icon(entry.expanded ? FileTreeIcon.FOLDER_OPEN : FileTreeIcon.FOLDER, { .w = 14, .color = t.muted });
+				cx.icon(entry.expanded ? Lucide.CHEVRON_DOWN : Lucide.CHEVRON_RIGHT, { .w = 12, .color = t.muted });
+				cx.icon(entry.expanded ? Lucide.FOLDER_OPEN : Lucide.FOLDER, { .w = 14, .color = t.muted });
 			} else {
 				cx.box({ .w = 12 });
-				cx.icon(FileTreeIcon.FILE, { .w = 13, .color = active ? t.primary : t.muted });
+				cx.icon(Lucide.FILE, { .w = 13, .color = active ? t.primary : t.muted });
 			}
 			cx.text(entry.name, { .color = t.text, .font_size = font_size, .ellipsis = true, .grow = 1 });
 		};

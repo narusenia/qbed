@@ -68,14 +68,7 @@ fn void click_at(App* app, float x, float y) {
 module kit_title_bar_test @test;
 import kit_candidates, qbui, qbui::entity, std::os::env;
 
-fn void title_bar_icons_and_platform_defaults_match_specification() {
-	App app;
-	app.init(mem);
-	defer app.free();
-	foreach (icon : kit_candidates::TitleBarIcon::values) {
-		Icon parsed = app.icon(icon.svg)!!;
-		test::@check(parsed.id > 0);
-	}
+fn void title_bar_platform_defaults_match_specification() {
 	test::eq(kit_candidates::TITLE_BAR_HEIGHT, kit_candidates::TAB_STRIP_HEIGHT);
 	if (env::DARWIN) {
 		test::eq(kit_candidates::platform_titlebar(), Titlebar.TRANSPARENT);

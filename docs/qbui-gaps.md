@@ -26,15 +26,6 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 
 ## Open
 
-### Bundled icon set lacks file, folder, sidebar and window-control icons
-
-- Step: 2
-- Tried: Drawing folder, open-folder, file, sidebar, and window maximize/restore icons from qbui's `IconName`.
-- Got: `IconName` only ships 8 primitives (`CHECK`, `CLOSE`, `PLUS`, `MINUS`, `CHEVRON_UP`, `CHEVRON_DOWN`, `CHEVRON_LEFT`, `CHEVRON_RIGHT`).
-- Expected: A broader bundled icon set in qbui covering common editor/workspace chrome (folder, open folder, file, sidebar/panel, maximize/restore) so qbed and kit candidates can drop their inline SVGs.
-- Smallest code: `qbui_core` `src/icon.c3:35-58` (`IconName`), `src/icons.c3`, `src/kit_candidates/file_tree.c3`, `src/kit_candidates/title_bar.c3`.
-- Workaround in qbed: `shortcut:` comments in `src/icons.c3`, `src/kit_candidates/file_tree.c3`, and `src/kit_candidates/title_bar.c3`.
-
 ### No window minimize or maximize API
 
 - Step: 2
@@ -46,6 +37,16 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 
 ## Fixed
 
+### Bundled icon set lacks file, folder, sidebar and window-control icons
+
+- Step: 2
+- Tried: Drawing folder, open-folder, file, sidebar, and window maximize/restore icons from qbui's `IconName`.
+- Got: `IconName` only ships 8 primitives (`CHECK`, `CLOSE`, `PLUS`, `MINUS`, `CHEVRON_UP`, `CHEVRON_DOWN`, `CHEVRON_LEFT`, `CHEVRON_RIGHT`).
+- Expected: A broader bundled icon set in qbui covering common editor/workspace chrome (folder, open folder, file, sidebar/panel, maximize/restore) so qbed and kit candidates can drop their inline SVGs.
+- Smallest code: `qbui_core` `src/icon.c3:35-58` (`IconName`), `src/icons.c3`.
+- Workaround in qbed: removed (`src/icons.c3` deleted and inline icon enums removed from `src/kit_candidates/file_tree.c3` and `src/kit_candidates/title_bar.c3`).
+- Fixed in qbui 5e96ecd: qbui ships Lucide icons as `qbui::Lucide` (`FOLDER`, `FOLDER_OPEN`, `FILE`, `FILE_CODE`, `PANEL_LEFT`, `PANEL_BOTTOM`, `SEARCH`, `X`, `DOT`, `SQUARE`, `COPY`, `MINUS`, `CHEVRON_RIGHT`, `CHEVRON_DOWN`, etc.).
+
 ### FileDialog cannot choose a folder
 
 - Step: 2
@@ -54,7 +55,7 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 - Expected: A folder-picking mode on `FileDialog` (e.g. `FileDialogKind.FOLDER` or `bool directories`) wired to each platform backend (`NSOpenPanel.canChooseDirectories`, Windows `FOS_PICKFOLDERS`, Linux portal `directory`).
 - Smallest code: `qbui_core` `src/file_dialog.c3:5-18` (`FileDialogKind` / `FileDialog`).
 - Workaround in qbed: removed; `File -> Open Folder…` now uses `FileDialogKind.FOLDER`.
-- Fixed in qbui b489097: `FileDialogKind.FOLDER` lets `cx.choose_files` choose folders on macOS, Linux and Windows.
+- Fixed in qbui b489097: `FileDialogKind.FOLDER` lets `cx.choose_files` choose folders (Windows uses the older folder tree, one folder).
 
 ### headless::@splitter cannot draw a 1px divider inside its 5px drag hit area
 

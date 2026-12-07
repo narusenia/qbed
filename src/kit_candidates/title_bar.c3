@@ -14,17 +14,6 @@ const float[<2>] MAC_TRAFFIC_LIGHTS = { 12, 9 };
 <* Width of each Linux/Windows window control button, in logical pixels. *>
 const float WINDOW_CONTROL_WIDTH = 36;
 
-// shortcut: qbui gap Bundled icon set lacks file, folder and sidebar icons, remove when qbui has it
-<* Window control icons (24 x 24 strokes) used alongside IconName.MINUS and IconName.CLOSE. *>
-enum TitleBarIcon : (String svg) {
-	MAXIMIZE {
-		`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="5" width="14" height="14" rx="1"/></svg>`
-	},
-	RESTORE {
-		`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="8" width="11" height="11" rx="1"/><path d="M8 8V6Q8 5 9 5H18Q19 5 19 6V15Q19 16 18 16H16"/></svg>`
-	},
-}
-
 <* Configuration for `title_bar`: workspace/document titles, platform chrome mode and window control handlers. *>
 struct TitleBarOptions {
 	String workspace; // primary context name (e.g. open folder or app name)
@@ -105,13 +94,9 @@ fn void render_title_labels(Cx* cx, TitleBarOptions opts, Theme* t) @private {
 
 fn void render_window_controls(Cx* cx, TitleBarOptions opts, Theme* t, float height) @private {
 	cx.@div({ .flex = ROW, .align = CENTER, .h = height }) {
-		render_control_button(cx, IconName.MINUS, opts.on_minimize, t, height, false);
-		if (opts.maximized) {
-			render_control_button(cx, TitleBarIcon.RESTORE, opts.on_maximize, t, height, false);
-		} else {
-			render_control_button(cx, TitleBarIcon.MAXIMIZE, opts.on_maximize, t, height, false);
-		}
-		render_control_button(cx, IconName.CLOSE, opts.on_close, t, height, true);
+		render_control_button(cx, Lucide.MINUS, opts.on_minimize, t, height, false);
+		render_control_button(cx, opts.maximized ? Lucide.COPY : Lucide.SQUARE, opts.on_maximize, t, height, false);
+		render_control_button(cx, Lucide.X, opts.on_close, t, height, true);
 	};
 }
 

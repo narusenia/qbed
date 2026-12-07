@@ -27,13 +27,3 @@ fn void editor_look_uses_the_theme_canvas_and_accent_caret() {
 	test::eq(popup.box.bg, dark.popover);
 	test::eq(popup.selection, dark.hover);
 }
-
-fn void workspace_icons_parse_cleanly_in_qbui() {
-	App app;
-	app.init(mem);
-	defer app.free();
-	foreach (icon : qbed::WorkspaceIcon::values) {
-		Icon parsed = app.icon(icon.svg)!!;
-		test::@check(parsed.id > 0);
-	}
-}

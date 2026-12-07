@@ -794,7 +794,7 @@ fn void render_sidebar(Workspace* self, Cx* cx, Theme* t) @private {
 		cx.@div({ .flex = ROW, .align = CENTER, .h = TAB_BAR_HEIGHT, .px = t.space * 2.5f, .gap = t.space }) {
 			cx.text(header, { .color = t.text, .font_size = t.font_size.sm, .ellipsis = true, .grow = 1 });
 			cx.@div(icon_btn, cx.on_click(self.sidebar, kit::SplitToggle.TOGGLE)) {
-				cx.icon(IconName.CHEVRON_LEFT, { .w = 13, .color = t.muted });
+				cx.icon(Lucide.CHEVRON_LEFT, { .w = 13, .color = t.muted });
 			};
 		};
 		cx.box({ .h = 1, .bg = t.border });
@@ -840,7 +840,7 @@ fn void render_tab_bar(Workspace* self, Cx* cx, Theme* t, bool sidebar_open) @pr
 		if (!sidebar_open) {
 			cx.@div({ .flex = ROW, .align = CENTER, .px = t.space }) {
 				cx.@div(icon_btn, cx.on_click(self.sidebar, kit::SplitToggle.TOGGLE)) {
-					cx.icon(WorkspaceIcon.SIDEBAR, { .w = 14, .color = t.muted });
+					cx.icon(Lucide.PANEL_LEFT, { .w = 14, .color = t.muted });
 				};
 			};
 			cx.box({ .w = 1, .h = TAB_BAR_HEIGHT, .bg = t.border });
