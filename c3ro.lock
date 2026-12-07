@@ -12,6 +12,11 @@
     { "name": "qbui_vulkan", "source": "path", "location": "../qbui/backend/vulkan", "requested-by": [ "qbui_linux", "qbui_windows" ] },
     { "name": "qbui_windows", "source": "path", "location": "../qbui/backend/windows", "requested-by": [ "qbui" ] },
     { "name": "rope", "source": "path", "location": "../qbui/rope", "requested-by": [ "qbui_kit" ] },
-    { "name": "text", "source": "path", "location": "../qbui/text", "requested-by": [ "qbui_core" ] }
+    { "name": "text", "source": "path", "location": "../qbui/text", "requested-by": [ "qbui_core" ] },
+    { "name": "tree_sitter", "source": "git", "location": "https://github.com/tree-sitter/tree-sitter.git", "request": "tag:v0.26.13", "commit": "d97971e24500218865c05ed1febdee2acf41bae1", "recipe": "d0fb7948fe0753730948ddfe9caf6d814803d1c9103387feda6fdc9022df14e4", "requested-by": [ "(root)" ] },
+    { "name": "tree_sitter_c3", "source": "git", "location": "https://github.com/c3lang/tree-sitter-c3.git", "request": "tag:v13.0.1", "commit": "a279a2fe3c3ed07b40ded315cf72de8a76236dae", "recipe": "c84f7176dfc372b53877e56a57ed0d59ae81545257491875740c86d995dad0f5", "requested-by": [ "(root)" ] },
+    { "name": "tree_sitter_json", "source": "git", "location": "https://github.com/tree-sitter/tree-sitter-json.git", "request": "tag:v0.24.8", "commit": "ee35a6ebefcef0c5c416c0d1ccec7370cfca5a24", "recipe": "e0b2f7b9a45d971afb9dbd36e519b349684c5b186a0320ac4d0ce0caa700d383", "requested-by": [ "(root)" ] },
+    { "name": "tree_sitter_markdown", "source": "git", "location": "https://github.com/tree-sitter-grammars/tree-sitter-markdown.git", "request": "tag:v0.5.4", "commit": "41ff24a6c775492c543b09228aeb98d1cd2b3a0f", "recipe": "d6b1bbb0dd491f55ea4e8980c6f4ee23e42c41cb47a62e8f1cb469f14b67f351", "requested-by": [ "(root)" ] },
+    { "name": "tree_sitter_toml", "source": "git", "location": "https://github.com/tree-sitter-grammars/tree-sitter-toml.git", "request": "tag:v0.7.0", "commit": "64b56832c2cffe41758f28e05c756a3a98d16f41", "recipe": "508492d83091d6103003ddccc05bcd41307f5399e63c99baf5ae594d0b371406", "requested-by": [ "(root)" ] }
   ]
 }
