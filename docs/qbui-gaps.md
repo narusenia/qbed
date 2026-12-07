@@ -23,14 +23,19 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 
 ## Open
 
+None currently.
+
+## Fixed
+
 ### No file-watching API in qbui
 
 - Step: 7
 - Tried: Watching qbed's config folder (`themes.json` and `keymap.json`) for external edits so theme and keymap changes reload automatically without polling or writing OS-specific kqueue/inotify/ReadDirectoryChangesW code in qbed.
 - Got: qbui exposes no file-watching API (`Platform`, `App`, `Cx`, and `qbui::kit` have no watcher handle or file-change event yet).
 - Expected: Cross-platform file/directory watching in qbui delivering debounced change notifications to entities so apps stay idle until watched files change.
-- Smallest code: `src/settings.c3` (`Settings.has_disk_changes`, `probe_file_stamp`), `src/workspace.c3` (`create_workspace` starting `SETTINGS_POLL_INTERVAL`), and `src/lsp_session.c3` (`Workspace.update` handling `POLL_SETTINGS`).
-- Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (periodic 1 s timer polling `file::last_modified`, `file::get_size`, and content hash of `themes.json` and `keymap.json`, plus immediate reload when saving those files inside qbed and a `Settings: Reload Settings` command).
+- Smallest code: `src/workspace.c3` (`create_workspace`, `Workspace.settings_changed`) and `test/settings_test.c3`.
+- Workaround in qbed: removed (`SETTINGS_POLL_INTERVAL`, `POLL_SETTINGS`, and `Workspace.settings_timer` deleted; `create_workspace` now watches `config_dir` via `Handle.watch` into `Workspace.settings_changed`).
+- Fixed in qbui `3114af5`: `Handle.watch(ctx, path, &T.method, recursive:, debounce:)` and `unwatch` watch files and folders with FSEvents, inotify, or Windows change notifications and deliver debounced `FileChange` events.
 
 ### kit::Editor completion popup has no max height, scroll region, or detail truncation
 
@@ -38,8 +43,9 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 - Tried: Displaying LSP completions from `ccu-lsp` when there are many candidates or long C3 function signatures in `kit::Completion.detail`.
 - Got: `completion_popup` (`qbui_kit` `src/completion.c3:153-193`) stacks all `self.matches` (up to `COMPLETION_LIMIT = 20`) vertically with no `max_h` or `Scroll`, and renders `item.detail` with `.nowrap = true` and no `.ellipsis = true` or default `max_w`. Long signatures stretch the popup wider than the editor (pinning it to the left edge), and 20 rows cover nearly half the window with no keyboard scroll-into-view.
 - Expected: A bounded, scrollable completion popup (`max_h` + `Scroll` keeping `self.chosen` in view on Up/Down/PageUp/PageDown) with bounded `max_w` and `.ellipsis = true` on `item.detail` (and `item.label`) so long signatures truncate cleanly without stretching or clipping mid-glyph.
-- Smallest code: `qbui_kit` `src/completion.c3:153-193`, `src/theme.c3` (`completion_look`), and `src/lsp_session.c3` (`MAX_VISIBLE_COMPLETIONS`, `format_completion_detail`, `collect_matching_completions`).
-- Workaround in qbed: `shortcut:` comment in `src/lsp_session.c3` (caps visible completions to `MAX_VISIBLE_COMPLETIONS = 10` and truncates `detail` to `MAX_COMPLETION_DETAIL_CHARS = 38` with `"…"`), paired with `max_w = 440` and `clip = true` in `src/theme.c3` (`completion_look`).
+- Smallest code: `qbui_kit` `src/completion.c3`, `src/theme.c3` (`completion_look`), and `src/lsp_session.c3` (`collect_matching_completions`).
+- Workaround in qbed: removed (`MAX_VISIBLE_COMPLETIONS`, `MAX_COMPLETION_DETAIL_CHARS`, and manual detail truncation deleted; `collect_matching_completions` now passes up to `kit::COMPLETION_LIMIT` items and `kit::Editor` scrolls and ellipsizes labels and details).
+- Fixed in qbui `6814e9c`: `kit::Editor`'s completion popup is bounded to `COMPLETION_ROWS` (10) rows with virtual scrolling and `COMPLETION_MAX_WIDTH` (480, overridable via `completion_look.box.max_w` / `max_h`), and ellipsizes long labels and details.
 
 ### Focused element loses focus when Dock or sibling layout changes
 
@@ -47,8 +53,9 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 - Tried: Keeping keyboard focus on the active `kit::Editor` when toggling a dock panel (`Cmd/Ctrl+B` hiding the Files sidebar, `Cmd/Ctrl+J` opening Problems) or opening/closing an inline bar above the editor.
 - Got: `Element.key()` (`qbui_core` `src/element.c3:34-49`) hashes every ancestor up to the window root even when `Style.key` is set on the element, and `App.focused_element` (`qbui_core` `src/focus.c3:62-71`) drops focus when `find_focusable(root, window.focus_key)` returns `null`. Collapsing or expanding a `kit::Dock` split changes the ancestor path of the center `Editor`, silently unfocusing the editor after toggling the sidebar.
 - Expected: Either `Style.key` scoping `Element.key()` (or an entity-local focus key / fallback to `first_focusable_of(root, focus_index)` when `focus_key` no longer matches an element of the still-live focused entity) so rearranging sibling panels does not drop keyboard focus.
-- Smallest code: `qbui_core` `src/element.c3:34-49`, `src/focus.c3:62-71`, and `src/workspace.c3` (`Workspace.render`, `workspace_layout_focus_sig`).
-- Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (`Workspace.render` resets `cx.app.window.focus_key = 0` whenever `workspace_layout_focus_sig` detects a dock or inline-bar layout shift so `App.focused_element` re-binds to the focused entity).
+- Smallest code: `qbui_core` `src/focus.c3` and `src/workspace.c3`.
+- Workaround in qbed: removed (`layout_focus_sig`, `workspace_layout_focus_sig`, `focus_key = 0`, and `is_text_field_focused` deleted; qbed now uses `cx.focused` and `app.focus`).
+- Fixed in qbui `13c41be` and `f7c5da8`: `App.focused_element` falls back to the live focused entity's first focusable element when ancestors change, and `cx.focused` / `app.focused` / `handle.focused` / `app.focus` / `handle.focus` avoid reading window focus fields.
 
 ### Scroll bars cannot auto-hide while resting or be hidden
 
@@ -56,10 +63,9 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 - Tried: Hiding the horizontal scrollbar on the document tab strip (`kit::@tab_strip`) and vertical scrollbars on idle panels (`Problems`, `Output`, `Editor`) until hovered or scrolled, so narrow strips like the 26px tab bar do not permanently display a gray bar across the bottom of tabs.
 - Got: `push_scroll_bars` (`qbui_core` `src/draw.c3:169-183`) treats `scroll_bar.color.a == 0` as "fall back to default `SCROLL_BAR_COLOR` (alpha 140)" instead of hidden, has no auto-hide / fade-on-idle mode, and `kit::@tab_strip` (`qbui_kit` `src/tab_strip.c3:42`) hardcodes an always-visible scrollbar color.
 - Expected: An auto-hide option (or `scroll_bar.auto_hide` / `hidden`) on `ScrollBar` so scroll thumbs appear while scrolling or hovering and fade out at rest, plus honoring an explicitly transparent/hidden scrollbar on `kit::@tab_strip`.
-- Smallest code: `qbui_core` `src/draw.c3:169-183`, `qbui_kit` `src/tab_strip.c3:42`, and `src/workspace.c3` (`render_problems_panel`, `render_output_panel`).
-- Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (`render_problems_panel` and `render_output_panel` track `on_hover` and pass `alpha(1)` when resting so the thumb is effectively invisible until hovered).
-
-## Fixed
+- Smallest code: `qbui_core` `src/style.c3` (`ScrollBarMode`), `src/theme.c3`, and `src/workspace.c3` (`render_problems_panel`, `render_output_panel`).
+- Workaround in qbed: removed (`problems_hovered`, `output_hovered`, `set_problems_hovered`, `set_output_hovered`, and the hover `alpha(1)` workaround deleted; scroll regions and looks now use `ScrollBarMode.AUTO_HIDE`).
+- Fixed in qbui `8175884`: `ScrollBar.mode` (`ALWAYS`, `AUTO_HIDE`, `HIDDEN`) lets scroll bars auto-hide after resting or stay hidden, including on `TabStripLook.tabs` and `DockLook.document_strip`.
 
 ### kit::Dock cannot host dynamic, closable document tabs
 
