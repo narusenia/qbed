@@ -651,7 +651,7 @@ fn void apply_cached_diagnostics_to_tab(Workspace* self, Cx* cx, Tab* tab) @priv
 				}
 			}
 		};
-		(void)tab.editor.notify(cx);
+		tab.editor.notify(cx);
 	};
 }
 
@@ -671,23 +671,22 @@ fn void apply_completion_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @priv
 	sz idx = find_tab_by_id(self, self.lsp.completion_tab_id);
 	if (idx < 0) return;
 	Tab* active = &self.tabs[idx];
-	kit::Editor* ed = active.editor.get(cx)!!;
-	sz caret = ed.caret();
-	sz from = word_prefix_start(&ed.buffer.text, caret);
-	if (ev.completions.len() > 0 && ev.completions[0].has_text_edit) {
-		sz edit_from = lsp_position_to_offset(&ed.buffer.text, ev.completions[0].text_edit_range.start);
-		from = math::clamp(edit_from, (sz)0, caret);
-	}
-
-	@pool() {
-		String prefix = ed.buffer.text.copy(tmem, from, caret);
-		String lower_prefix = prefix.to_lower_tcopy();
-		List{kit::Completion} items;
-		items.tinit();
-		collect_matching_completions(ev.completions.array_view(), prefix, lower_prefix, &items);
-		ed.show_completions(items.array_view(), from);
+	active.editor.@change(cx ; ed) {
+		sz caret = ed.caret();
+		sz from = word_prefix_start(&ed.buffer.text, caret);
+		if (ev.completions.len() > 0 && ev.completions[0].has_text_edit) {
+			sz edit_from = lsp_position_to_offset(&ed.buffer.text, ev.completions[0].text_edit_range.start);
+			from = math::clamp(edit_from, (sz)0, caret);
+		}
+		@pool() {
+			String prefix = ed.buffer.text.copy(tmem, from, caret);
+			String lower_prefix = prefix.to_lower_tcopy();
+			List{kit::Completion} items;
+			items.tinit();
+			collect_matching_completions(ev.completions.array_view(), prefix, lower_prefix, &items);
+			ed.show_completions(items.array_view(), from);
+		};
 	};
-	(void)active.editor.notify(cx);
 }
 
 <* Map an LSP CompletionItemKind value (1..25) to a symbol-kind icon, or the zero Icon when unspecified. *>
@@ -824,12 +823,12 @@ fn void apply_hover_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 	sz idx = find_tab_by_id(self, self.lsp.hover_tab_id);
 	if (idx < 0) return;
 	Tab* active = &self.tabs[idx];
-	kit::Editor* ed = active.editor.get(cx)!!;
-	@pool() {
-		String formatted = format_hover_plain(tmem, ev.hover.contents);
-		ed.show_hover(formatted);
+	active.editor.@change(cx ; ed) {
+		@pool() {
+			String formatted = format_hover_plain(tmem, ev.hover.contents);
+			ed.show_hover(formatted);
+		};
 	};
-	(void)active.editor.notify(cx);
 }
 
 fn String format_hover_plain(Allocator allocator, String markdown) @private {

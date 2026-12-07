@@ -368,7 +368,7 @@ fn void sync_find_state(Workspace* self, Cx* cx) @private {
 	self.find_state.active = self.find_open && query.len > 0;
 	self.find_state.case_sensitive = self.find_case_sensitive;
 	replace_string(&self.find_state.query, query);
-	foreach (&tab : self.tabs) (void)tab.editor.notify(cx);
+	foreach (&tab : self.tabs) tab.editor.notify(cx);
 }
 
 fn void step_find_match(Workspace* self, Cx* cx, bool forward, bool stay_on_current) @private {

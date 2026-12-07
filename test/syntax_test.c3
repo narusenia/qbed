@@ -373,9 +373,9 @@ fn void scrolled_editor_and_multiple_tabs_keep_accurate_syntax_highlighting() {
 	WorkspaceHandle ws = qbed_syntax_test::@open_ws(&app, path: "long.c3", text: big.str_view());
 
 	// scroll down into the multi-line block comment region
-	kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
-	ed.scroll.y = ed.row_height * 45;
-	(void)ws.get(&app)!!.active_editor().notify(&app);
+	ws.get(&app)!!.active_editor().@change(&app ; ed) {
+		ed.scroll.y = ed.row_height * 45;
+	};
 	app.step();
 
 	sz skip = 0;
@@ -471,8 +471,9 @@ fn void incremental_edits_undo_redo_multicaret_and_set_text_update_syntax_tree()
 	test::eq(qbed_syntax_test::run_color_at(line1.runs, 0), qbed::DARK_SYNTAX.comment);
 
 	// set_text notifies on_change and reparses the replacement text
-	ed.set_text("fn void ok() {}\nint c = 3;\n");
-	(void)ws.get(&app)!!.active_editor().notify(&app);
+	ws.get(&app)!!.active_editor().@change(&app ; e) {
+		e.set_text("fn void ok() {}\nint c = 3;\n");
+	};
 	app.step();
 	skip = 0;
 	Element* fn_line = qbed_syntax_test::find_styled_line(app.root_tree(), "fn void ok() {}", &skip);

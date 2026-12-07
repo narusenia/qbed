@@ -142,7 +142,7 @@ fn void dragging_a_dock_tab_rearranges_panels_and_persists_across_launches() {
 			app.step();
 			app.pointer({ .kind = POINTER_UP, .x = dx, .y = dy, .button = qbui::LEFT_BUTTON });
 			app.step();
-			(void)ws.get(&app)!!.dock.notify(&app);
+			ws.get(&app)!!.dock.notify(&app);
 			app.step();
 
 			Element* files_after = qbui::find_text(app.root_tree(), "Files");
@@ -200,8 +200,9 @@ fn void hiding_panels_restores_their_split_and_status_bar_buttons_toggle_them() 
 	int files = d.find(qbed::PANEL_FILES);
 	int files_group = d.panels[files].group;
 	int split = d.nodes[files_group].parent;
-	d.nodes[split].share = 0.3f;
-	(void)ws.get(&app)!!.dock.notify(&app);
+	ws.get(&app)!!.dock.@change(&app ; dock) {
+		dock.nodes[split].share = 0.3f;
+	};
 	app.step();
 
 	// Clicking the left status bar toggle hides Files without losing its group or split share.
@@ -261,7 +262,7 @@ fn void bottom_problems_and_output_panels_open_persist_and_jump_on_click() {
 			.message = "type mismatch".copy(mem),
 		}
 	);
-	(void)ws.notify(&app);
+	ws.notify(&app);
 	app.step();
 
 	Element* row = qbui::find_text(app.root_tree(), "type mismatch");
@@ -351,7 +352,7 @@ fn void dragging_a_document_tab_splits_editors_and_closing_last_shows_empty_view
 		app.step();
 		app.pointer({ .kind = POINTER_UP, .x = dx, .y = dy, .button = qbui::LEFT_BUTTON });
 		app.step();
-		(void)ws.get(&app)!!.dock.notify(&app);
+		ws.get(&app)!!.dock.notify(&app);
 		app.step();
 
 		// Both editors are now visible simultaneously in two separate dock groups.

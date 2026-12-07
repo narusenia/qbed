@@ -272,7 +272,7 @@ fn void headless_skins_render_compact_title_bar_file_tree_and_command_palette() 
 
 		// Headless title bar keeps the center draggable while offering clickable Quick Open on the right.
 		test::eq(app.window_area(500, 16), WindowArea.DRAG);
-		String expected_chord = kit::format_chord("primary+p", tmem);
+		String expected_chord = kit::format_chord("primary+p");
 		Element* search_btn = qbui::find_text(app.root_tree(), expected_chord);
 		test::@check(search_btn != null && search_btn.rect.y < kit::TITLE_BAR_HEIGHT);
 		float bx = search_btn.rect.x + search_btn.rect.w / 2;

@@ -318,8 +318,8 @@ fn void Workspace.append_output(&self, String line) {
 <* Open a new empty untitled tab and focus its editor. *>
 fn void Workspace.new_file(&self, Cx* cx) {
 	if (self.pending != NONE) return;
-	Tab tab = make_tab(self, cx.app, "", "");
-	self.dock.@change(cx ; kit::Dock* d) {
+	Tab tab = make_tab(self, cx, "", "");
+	self.dock.@change(cx ; d) {
 		open_tab_in_dock(d, &tab);
 	};
 	self.tabs.push(tab);
@@ -376,13 +376,13 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 		}
 		if (can_reuse_empty_tab(self, cx)) {
 			Tab* tab = &self.tabs[0];
-			kit::Editor* e = tab.editor.get(cx)!!;
 			tab.syntax.tree.set_language(syntax::language_for_path(target));
-			e.set_text((String)data);
+			tab.editor.@change(cx ; e) {
+				e.set_text((String)data);
+			};
 			replace_string(&tab.path, target);
-			(void)tab.editor.notify(cx);
 			self.active = 0;
-			self.dock.@change(cx ; kit::Dock* d) {
+			self.dock.@change(cx ; d) {
 				if (tab.dock_panel >= 0) {
 					String name = file_name(target);
 					d.rename(tab.dock_panel, name, tab_parent_hint(self, 0), id: target);
@@ -394,8 +394,8 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 				}
 			};
 		} else {
-			Tab tab = make_tab(self, cx.app, target, (String)data);
-			self.dock.@change(cx ; kit::Dock* d) {
+			Tab tab = make_tab(self, cx, target, (String)data);
+			self.dock.@change(cx ; d) {
 				open_tab_in_dock(d, &tab);
 			};
 			self.tabs.push(tab);
@@ -518,7 +518,7 @@ fn bool Workspace.open_folder(&self, Cx* cx, String dir) {
 fn void Workspace.choose_folder(&self, Cx* cx) {
 	if (self.pending != NONE) return;
 	@pool() {
-		String[] paths = cx.choose_files({ .kind = FOLDER, .title = "Open Folder", .directory = self.root_dir }, tmem);
+		String[] paths = cx.choose_files({ .kind = FOLDER, .title = "Open Folder", .directory = self.root_dir });
 		if (paths.len) (void)self.open_folder(cx, paths[0]);
 	};
 }
@@ -529,7 +529,7 @@ fn void Workspace.open(&self, Cx* cx) {
 	@pool() {
 		String dir = directory_of(self.active_path());
 		if (!dir.len) dir = self.root_dir;
-		String[] paths = cx.choose_files({ .title = "Open", .directory = dir, .multiple = true }, tmem);
+		String[] paths = cx.choose_files({ .title = "Open", .directory = dir, .multiple = true });
 		foreach (p : paths) (void)self.open_file(cx, p);
 	};
 }
@@ -873,25 +873,25 @@ fn void Workspace.toggle_wrap(&self, Cx* cx) {
 <* Switch to qbed's dark theme (loaded from `themes.json` or the built-in default). *>
 fn void Workspace.use_dark_theme(&self, Cx* cx) {
 	self.follows_system_theme = false;
-	cx.app.set_theme(self.settings.dark_theme);
+	cx.set_theme(self.settings.dark_theme);
 }
 
 <* Switch to qbed's light theme (loaded from `themes.json` or the built-in default). *>
 fn void Workspace.use_light_theme(&self, Cx* cx) {
 	self.follows_system_theme = false;
-	cx.app.set_theme(self.settings.light_theme);
+	cx.set_theme(self.settings.light_theme);
 }
 
 <* Toggle between qbed's dark and light themes. *>
 fn void Workspace.toggle_theme(&self, Cx* cx) {
 	self.follows_system_theme = false;
-	cx.app.set_theme(cx.theme().dark ? self.settings.light_theme : self.settings.dark_theme);
+	cx.set_theme(cx.theme().dark ? self.settings.light_theme : self.settings.dark_theme);
 }
 
 <* Follow the operating system's light or dark appearance with qbed's themes. *>
 fn void Workspace.follow_system_theme(&self, Cx* cx) {
 	self.follows_system_theme = true;
-	cx.app.follow_system_theme(self.settings.light_theme, self.settings.dark_theme);
+	cx.follow_system_theme(self.settings.light_theme, self.settings.dark_theme);
 }
 
 <* Reload settings when the config-folder watch reports an external change to `themes.json` or `keymap.json`. *>
@@ -1223,17 +1223,28 @@ fn void Workspace.render(&self, Cx* cx) {
 	};
 }
 
-fn Tab make_tab(Workspace* self, App* app, String path, String text) @private {
+macro Tab make_tab(Workspace* self, ctx, String path, String text) @private {
+	entity::Handle{kit::Editor} editor_handle = entity::create(ctx, make_tab_editor(self, text));
+	return finish_tab(self, editor_handle, editor_handle.get(ctx)!!, path, text);
+}
+
+fn kit::Editor make_tab_editor(Workspace* self, String text) @private {
 	kit::Editor code = kit::editor(text, self.font, 0);
 	code.look_of = &editor_look;
 	code.completion_look_of = &completion_look;
 	code.complete_words = true;
 	code.wrap = self.wrap;
 	if (self.settings) self.settings.apply_to_editor(&code);
+	return code;
+}
 
-	entity::Handle{kit::Editor} editor_handle = entity::create(app, code);
-	kit::Editor* ed = editor_handle.get(app)!!;
-
+fn Tab finish_tab(
+	Workspace* self,
+	entity::Handle{kit::Editor} editor_handle,
+	kit::Editor* ed,
+	String path,
+	String text
+) @private {
 	TabSyntax* state = alloc::new(
 		mem,
 		TabSyntax,
@@ -1359,9 +1370,8 @@ fn void sync_tree_active(Workspace* self, Cx* cx) @private {
 
 fn bool save_tab_to(Workspace* self, Cx* cx, sz index, String path) @private {
 	Tab* tab = &self.tabs[index];
-	kit::Editor* e = tab.editor.get(cx)!!;
 	@pool() {
-		if (catch err = file::save(path, e.text(tmem))) {
+		if (catch err = file::save(path, tab.editor.get(cx)!!.text(tmem))) {
 			logging::error("cannot write %s: %s", path, err);
 			self.set_status(string::tformat("Cannot write %s: %s", file_name(path), err), is_error: true);
 			self.toaster.show(
@@ -1377,8 +1387,9 @@ fn bool save_tab_to(Workspace* self, Cx* cx, sz index, String path) @private {
 		replace_string(&tab.path, normalized_path(path));
 		tab.syntax.tree.set_language(syntax::language_for_path(tab.path));
 	};
-	e.mark_saved();
-	(void)tab.editor.notify(cx);
+	tab.editor.@change(cx ; e) {
+		e.mark_saved();
+	};
 	int panel = tab.dock_panel;
 	if (panel >= 0) {
 		self.dock.@change(cx ; kit::Dock* d) {
@@ -1428,8 +1439,7 @@ fn bool write_tab(Workspace* self, Cx* cx, sz index, bool ask) @private {
 				.title = "Save",
 				.directory = dir,
 				.name = file_name(tab.path),
-			},
-			tmem
+			}
 		);
 		if (!paths.len) return false;
 		return save_tab_to(self, cx, index, paths[0]);
@@ -1543,7 +1553,7 @@ fn void render_title_bar(Workspace* self, Cx* cx, Tab* active, bool active_modif
 				cx.icon(Lucide.SEARCH, { .w = 11, .color = t.muted });
 				if (quick_keys.len) {
 					cx.text(
-						kit::format_chord(quick_keys, tmem),
+						kit::format_chord(quick_keys),
 						{ .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
 					);
 				}
@@ -1576,13 +1586,9 @@ fn void forward_edit_to_text_field(entity::Handle{kit::TextField} input, Cx* cx,
 
 fn void apply_loaded_themes(Workspace* self, Cx* cx) @private {
 	bool was_dark = cx.theme().dark;
+	cx.set_theme(was_dark ? self.settings.dark_theme : self.settings.light_theme, qbui::ms(0));
 	if (self.follows_system_theme) {
-		if (!cx.app.platform) {
-			cx.app.set_theme(was_dark ? self.settings.dark_theme : self.settings.light_theme, qbui::ms(0));
-		}
-		cx.app.follow_system_theme(self.settings.light_theme, self.settings.dark_theme);
-	} else {
-		cx.app.set_theme(was_dark ? self.settings.dark_theme : self.settings.light_theme, qbui::ms(0));
+		cx.follow_system_theme(self.settings.light_theme, self.settings.dark_theme);
 	}
 }
 

@@ -37,7 +37,7 @@ fn void Workspace.select_theme_preset(&self, Cx* cx, usz index) {
 	ThemePreset preset = THEME_PRESETS[index];
 	if (!self.settings.apply_preset(preset.id)) return;
 	apply_loaded_themes(self, cx);
-	foreach (&tab : self.tabs) (void)tab.editor.notify(cx);
+	foreach (&tab : self.tabs) tab.editor.notify(cx);
 	@pool() {
 		String label = string::tformat("Theme: %s", preset.label);
 		self.set_status(label);
@@ -250,7 +250,7 @@ fn void render_settings_keymap_tab(Workspace* self, Cx* cx, Theme* t) @private {
 					}
 				) {
 					cx.text(
-						chord.len ? kit::format_chord(chord, tmem) : "—",
+						chord.len ? kit::format_chord(chord) : "—",
 						{ .color = chord.len ? t.text : t.muted, .font_size = t.font_size.sm, .nowrap = true }
 					);
 				};

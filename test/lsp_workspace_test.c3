@@ -174,10 +174,9 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 
 		// 2. Go to definition across files via F12 (jumps from main.c3 to helper.c3 line 3).
 		{
-			kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
-			sz off = qbed::lsp_position_to_offset(&ed.buffer.text, { 3, 10 });
-			ed.set_caret(off);
-			(void)ws.get(&app)!!.active_editor().notify(&app);
+			ws.get(&app)!!.active_editor().@change(&app ; ed) {
+				ed.set_caret(qbed::lsp_position_to_offset(&ed.buffer.text, { 3, 10 }));
+			};
 			app.step();
 
 			app.press("f12");
@@ -203,11 +202,10 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 
 		// 3. Typing a word triggers app-supplied completion (complete_words + app_completes), and Enter accepts it.
 		{
-			kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
-			ed.set_text("module demo;\n\nfn int main() {\n\treturn \n}\n");
-			sz off = qbed::lsp_position_to_offset(&ed.buffer.text, { 3, 8 });
-			ed.set_caret(off);
-			(void)ws.get(&app)!!.active_editor().notify(&app);
+			ws.get(&app)!!.active_editor().@change(&app ; ed) {
+				ed.set_text("module demo;\n\nfn int main() {\n\treturn \n}\n");
+				ed.set_caret(qbed::lsp_position_to_offset(&ed.buffer.text, { 3, 8 }));
+			};
 			app.step();
 
 			app.type_text("add_");
@@ -237,9 +235,9 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 
 		// 4. Diagnostics in gutter + underlined text + F8 navigation after saving a c3c error.
 		{
-			kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
-			ed.set_text("module demo;\n\nfn int main() {\n\tint x = \"bad\";\n\treturn x;\n}\n");
-			(void)ws.get(&app)!!.active_editor().notify(&app);
+			ws.get(&app)!!.active_editor().@change(&app ; ed) {
+				ed.set_text("module demo;\n\nfn int main() {\n\tint x = \"bad\";\n\treturn x;\n}\n");
+			};
 			app.step();
 
 			// Save triggers ccu-lsp c3c check.
@@ -258,7 +256,11 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			test::eq(tab.syntax.diagnostics[0].range.start.line, 3);
 			Element* line_num = qbui::find_text(app.root_tree(), "4");
 			test::@check(line_num != null, "line number 4 not found in editor gutter");
-			Element* gutter_icon = qbed_lsp_test::find_gutter_icon_on_row(app.root_tree(), line_num, ed.row_height);
+			Element* gutter_icon = qbed_lsp_test::find_gutter_icon_on_row(
+				app.root_tree(),
+				line_num,
+				ws.get(&app)!!.active_editor()
+				.get(&app)!!.row_height);
 			test::@check(gutter_icon != null, "diagnostic gutter icon not rendered left of line number 4");
 
 			// Clicking the gutter marker focuses the diagnostic line and reports its message.
@@ -268,8 +270,9 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			test::@check(ws.get(&app)!!.status.len > 0);
 			test::@check(ws.get(&app)!!.status_error);
 			ws.get(&app)!!.set_status("");
-			ed.set_caret(0);
-			(void)ws.get(&app)!!.active_editor().notify(&app);
+			ws.get(&app)!!.active_editor().@change(&app ; ed) {
+				ed.set_caret(0);
+			};
 			app.step();
 
 			Element* bad_line = qbed_lsp_test::find_underlined_line(
@@ -288,8 +291,9 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			test::@check(ws.get(&app)!!.status_error);
 
 			// Fixing the error and saving clears the diagnostics.
-			ed.set_text(main_code);
-			(void)ws.get(&app)!!.active_editor().notify(&app);
+			ws.get(&app)!!.active_editor().@change(&app ; ed) {
+				ed.set_text(main_code);
+			};
 			app.step();
 			app.press("primary+s");
 			bool cleared = false;
