@@ -86,7 +86,7 @@ struct Workspace {
 	Scroll settings_keymap_scroll;
 	int last_dock_active; // last `dock.active` observed so clicks/drags on dock document tabs sync `active`
 	bool watch_settings;
-	TimerId settings_timer;
+	WatchId settings_watch;
 	ulong layout_focus_sig; // detects dock/inline-bar layout shifts so focused editors keep focus
 	PaletteMode palette_mode;
 	List{CommandId} palette_commands; // parallels items shown in COMMANDS mode
@@ -108,7 +108,7 @@ struct Workspace {
  Create a workspace entity in `app`. When `root_dir` is given, the file tree loads that folder; when `path` or `text`
  is given (or no folder is open), an initial tab is opened holding `text` from `path`. `layout_json` restores a
  previously saved dock layout, falling back to `DEFAULT_LAYOUT` when empty or invalid. When `config_dir` is non-empty,
- `themes.json` and `keymap.json` are loaded from it, and `watch_settings` polls them for external changes.
+ `themes.json` and `keymap.json` are loaded from it, and `watch_settings` watches that folder for external changes.
 *>
 fn entity::Handle{Workspace} create_workspace(
 	App* app,
@@ -191,8 +191,12 @@ fn entity::Handle{Workspace} create_workspace(
 	w.handle = h;
 	foreach (&tab : w.tabs) tab.syntax.workspace = h;
 	if (watch_settings && config_dir.len) {
-		// shortcut: qbui gap No file-watching API in qbui, remove when qbui has it
-		w.settings_timer = h.send_every(app, SETTINGS_POLL_INTERVAL, (WorkspaceMsg) { .kind = POLL_SETTINGS });
+		@pool() {
+			if (!file::is_dir(config_dir)) {
+				if (try dir = path::tnew(config_dir)) (void)path::mkdir(dir, recursive: true);
+			}
+		};
+		w.settings_watch = h.watch(app, config_dir, &Workspace.settings_changed) ?? (WatchId)0;
 	}
 	return h;
 }
@@ -901,6 +905,13 @@ fn void Workspace.toggle_theme(&self, Cx* cx) {
 fn void Workspace.follow_system_theme(&self, Cx* cx) {
 	self.follows_system_theme = true;
 	cx.app.follow_system_theme(self.settings.light_theme, self.settings.dark_theme);
+}
+
+<* Reload settings when the config-folder watch reports an external change to `themes.json` or `keymap.json`. *>
+fn void Workspace.settings_changed(&self, Cx* cx, FileChange change) {
+	if (!self.settings || !is_watched_settings_change(change)) return cx.skip_render();
+	if (!self.settings.has_disk_changes()) return cx.skip_render();
+	self.reload_settings(cx, from_watcher: true);
 }
 
 <*
@@ -1640,6 +1651,17 @@ fn void report_settings_warnings(Workspace* self, List{String}* warnings) @priva
 			);
 		};
 	}
+}
+
+fn bool is_settings_file_name(String name) @private {
+	return name.compare_to_ignore_case(THEMES_FILE_NAME) == 0 || name.compare_to_ignore_case(KEYMAP_FILE_NAME) == 0;
+}
+
+fn bool is_watched_settings_change(FileChange change) @private {
+	if (change.is_dir) return false;
+	if (change.path.len && is_settings_file_name(file_name(change.path))) return true;
+	if (change.old_path.len && is_settings_file_name(file_name(change.old_path))) return true;
+	return false;
 }
 
 fn bool is_active_settings_file(Workspace* self, String saved_path) @private {

@@ -26,7 +26,6 @@ const sz MAX_HOVER_LINE_CHARS = 84;
 enum WorkspaceMsgKind {
 	LSP_FRAME, // one Content-Length framed payload (or empty on EOF) read by Handle.spawn
 	SYNC_LSP_DOCS, // debounced didChange flush for dirty C3 tabs
-	POLL_SETTINGS, // periodic settings-file change check while qbui lacks file watching
 }
 
 <* Message delivered to `Workspace.update` by LSP read tasks and debounce timers. *>
@@ -195,12 +194,6 @@ fn void Workspace.update(&self, Cx* cx, WorkspaceMsg msg) {
 			self.lsp.sync_timer = (TimerId)0;
 			lsp_flush_dirty_tabs(self, cx);
 			cx.skip_render();
-		case POLL_SETTINGS:
-			if (self.settings && self.settings.has_disk_changes()) {
-				self.reload_settings(cx, from_watcher: true);
-			} else {
-				cx.skip_render();
-			}
 	}
 }
 

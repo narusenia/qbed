@@ -11,9 +11,6 @@ const String KEYMAP_FILE_NAME = "keymap.json";
 <* Maximum size in bytes read for a single settings file. *>
 const long MAX_SETTINGS_FILE_BYTES = 1 << 20;
 
-<* Interval between polling settings files for external edits while qbui has no file-watching API. *>
-const Duration SETTINGS_POLL_INTERVAL = qbui::ms(1000);
-
 // c3fmt off: c3fmt 0.3.4 does not know `excuse` and indents it
 <* A hex color string does not match `#RGB`, `#RGBA`, `#RRGGBB` or `#RRGGBBAA`. *>
 excuse BAD_COLOR;

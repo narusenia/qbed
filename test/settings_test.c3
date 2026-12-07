@@ -78,7 +78,7 @@ fn Color run_color_at(TextRun[] runs, sz offset) {
 }
 
 module qbed_settings_test @test;
-import qbed, qbed::syntax, qbui, qbui::entity, qbui::kit, std::collections::list, std::io::file, std::io::path, std::time;
+import qbed, qbed::syntax, qbui, qbui::entity, qbui::kit, std::collections::list, std::io::file, std::io::path, std::thread, std::time;
 
 fn void hex_color_parser_supports_short_long_and_alpha_and_rejects_bad_values() {
 	test::eq(qbed::parse_hex_color("#abc")!!, (Color) { 0xaa, 0xbb, 0xcc, 255 });
@@ -321,19 +321,25 @@ fn void workspace_loads_custom_themes_and_keymap_and_reloads_on_external_change(
 		test::@check(found_sidebar);
 		qbed_settings_test::press_key(&app, ESCAPE);
 
-		// External edit to themes.json reloads automatically on the next poll tick.
+		// External edit to themes.json reloads automatically via the config-folder file watch.
+		test::@check((ulong)ws.get(&app)!!.settings_watch != 0);
 		file::save(themes_path, `{ "dark": { "primary": "#98c379" } }`)!!;
-		app.set_time(qbed::SETTINGS_POLL_INTERVAL + qbui::ms(50));
-		qbed_settings_test::@step(&app);
-		test::eq(app.theme.primary, (Color) { 0x98, 0xc3, 0x79, 255 });
+		Color expected_primary = { 0x98, 0xc3, 0x79, 255 };
+		for (int i = 0; i < 200 && app.theme.primary != expected_primary; i++) {
+			thread::sleep_ms(20);
+			if (app.needs_frame()) qbed_settings_test::@step(&app);
+		}
+		test::eq(app.theme.primary, expected_primary);
 		test::eq(app.theme.background, qbed::DARK_THEME.background);
 		test::eq(ws.get(&app)!!.status, "Reloaded settings");
 		test::@check(!ws.get(&app)!!.status_error);
 
 		// Writing malformed JSON reports an error without crashing and falls back to defaults.
 		file::save(themes_path, `{ broken`)!!;
-		app.set_time(qbed::SETTINGS_POLL_INTERVAL * 2 + qbui::ms(100));
-		qbed_settings_test::@step(&app);
+		for (int i = 0; i < 200 && !ws.get(&app)!!.status_error; i++) {
+			thread::sleep_ms(20);
+			if (app.needs_frame()) qbed_settings_test::@step(&app);
+		}
 		test::eq(app.theme.primary, qbed::DARK_THEME.primary);
 		test::@check(ws.get(&app)!!.status_error);
 		test::@check(ws.get(&app)!!.output.str_view().contains("themes.json: invalid JSON"));
