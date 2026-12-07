@@ -65,7 +65,7 @@ fn Element* find_tab_text(Element* e, String target) {
 fn Element* find_tree_text(Element* e, String target) {
 	if (!e) return null;
 	if (e.text == target && e.rect.x < qbed::SIDEBAR_WIDTH
-		&& e.rect.y >= kit_candidates::TITLE_BAR_HEIGHT + qbed::TAB_BAR_HEIGHT) return e;
+		&& e.rect.y >= kit::TITLE_BAR_HEIGHT + qbed::TAB_BAR_HEIGHT) return e;
 	for (Element* c = e.first_child; c; c = c.next) {
 		Element* found = find_tree_text(c, target);
 		if (found) return found;
@@ -636,7 +636,7 @@ fn void workspace_title_bar_shows_folder_and_file_and_open_folder_loads_sidebar(
 		// clicking the file in the tree opens it and displays it in the title bar
 		click_tree_item(&app, "note.txt");
 		Element* bar_ws = find_text_element(app.root_tree(), "qbed_step2_open_folder");
-		test::@check(bar_ws != null && bar_ws.rect.y < kit_candidates::TITLE_BAR_HEIGHT);
+		test::@check(bar_ws != null && bar_ws.rect.y < kit::TITLE_BAR_HEIGHT);
 	};
 }
 

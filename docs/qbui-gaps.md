@@ -19,10 +19,6 @@ Each entry:
 
 Parts written in qbed for the kit: `<file>` — what it does, its API, its tests.
 
-- `src/kit_candidates/file_tree.c3` — lazy-loading collapsible directory tree with dirs-first sorting, active-file highlight, and virtualized row rendering (`FileTree`, `TreeRow`, `FileTreeLook`, `file_tree`, `load`, `toggle`, `set_active`, `kit::on_change`); tests in `test/file_tree_test.c3`.
-- `src/kit_candidates/tab_strip.c3` — horizontally-scrollable strip of closeable tabs built on `kit::headless::@tab` with modified marks, optional detail hints, close buttons, middle-click close, and an optional add button (`TabItem`, `TabStripLook`, `@tab_strip`); tests in `test/tab_strip_test.c3`.
-- `src/kit_candidates/title_bar.c3` — draggable custom window title bar matching the tab strip height, with macOS `TRANSPARENT` traffic-light placement and Linux/Windows `NONE` minimize/maximize/close buttons (`TitleBarOptions`, `platform_titlebar`, `platform_traffic_lights`, `platform_title_bar_options`, `title_bar`); tests in `test/title_bar_test.c3`.
-- `src/kit_candidates/confirm_dialog.c3` — modal confirmation prompt built on `kit::@dialog` with title, body message, optional left-aligned destructive action, and cancel/confirm buttons (`ConfirmDialogOptions`, `confirm_dialog`); tests in `test/confirm_dialog_test.c3`.
 - `src/kit_candidates/fuzzy.c3` — case-insensitive subsequence fuzzy matcher and ranker with affine-gap scoring, path/word/camelCase boundary bonuses, basename preference, and match byte offsets (`FuzzyMatch`, `FuzzyRank`, `fuzzy_match`, `fuzzy_rank`); tests in `test/fuzzy_test.c3`.
 - `src/kit_candidates/command_palette.c3` — modal fuzzy command palette / quick picker built on `kit::TextField`, `headless::@modal`, `cx.@uniform_list`, and `qbui::Lucide.SEARCH`, with keyboard navigation (`Up`/`Down`/`Ctrl+P`/`Ctrl+N`/`PageUp`/`PageDown`/`Enter`/`Escape`), matched-character accent highlighting, disabled rows, backdrop click dismiss, and platform shortcut formatting (`PaletteItem`, `CommandPaletteLook`, `CommandPalette`, `command_palette`, `on_palette_dismiss`, `format_chord`); tests in `test/command_palette_test.c3`.
 

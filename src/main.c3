@@ -1,6 +1,6 @@
 // Entry point, command-line workspace/file loading and monospace font selection for qbed.
 module qbed;
-import qbed::logging, kit_candidates, qbui, qbui::kit, qbui::entity, std::io, std::io::file, std::io::path;
+import qbed::logging, qbui, qbui::kit, qbui::entity, std::io, std::io::file, std::io::path;
 
 <* Monospace fonts tried in order across macOS, Linux and Windows. *>
 const String[*] MONOSPACE_FONTS = {
@@ -92,8 +92,8 @@ fn int main(String[] args) {
 			.height = 800,
 			.min_width = 480,
 			.min_height = 320,
-			.titlebar = kit_candidates::platform_titlebar(),
-			.traffic_lights = kit_candidates::platform_traffic_lights(),
+			.titlebar = kit::title_bar_frame(),
+			.traffic_lights = kit::TRAFFIC_LIGHTS,
 		};
 		if (catch app.open_window(opts, ws)) return 1;
 	};

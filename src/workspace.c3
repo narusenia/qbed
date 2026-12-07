@@ -4,7 +4,7 @@ module qbed;
 import qbed::logging, kit_candidates, qbui, qbui::kit, qbui::entity, rope, std::collections::list, std::io::file, std::io::path, std::os::env;
 
 <* Height of the top tab strip, custom title bar and matching sidebar header, in logical pixels. *>
-const float TAB_BAR_HEIGHT = kit_candidates::TAB_STRIP_HEIGHT;
+const float TAB_BAR_HEIGHT = kit::TAB_STRIP_HEIGHT;
 
 <* Default width of the left file tree sidebar, in logical pixels. *>
 const float SIDEBAR_WIDTH = 230;
@@ -45,7 +45,7 @@ struct Workspace {
 	bool wrap; // line wrap setting shared by editors in this workspace
 	entity::Handle{kit::MenuBar} bar;
 	entity::Handle{kit::Split} sidebar;
-	entity::Handle{kit_candidates::FileTree} tree;
+	entity::Handle{kit::FileTree} tree;
 	entity::Handle{kit_candidates::CommandPalette} palette;
 	PaletteMode palette_mode;
 	List{CommandId} palette_commands; // parallels items shown in COMMANDS mode
@@ -74,7 +74,7 @@ fn entity::Handle{Workspace} create_workspace(
 	split.skin = &workspace_split_skin;
 	split.collapsed = !root_dir.len;
 
-	kit_candidates::FileTree ft = kit_candidates::file_tree(root_dir);
+	kit::FileTree ft = kit::file_tree(root_dir);
 	if (path.len) ft.set_active(path);
 
 	Workspace ws = {
@@ -287,7 +287,7 @@ fn bool Workspace.open_folder(&self, Cx* cx, String dir) {
 	bool ok = false;
 	@pool() {
 		String target = normalized_path(dir);
-		self.tree.@change(cx ; kit_candidates::FileTree* ft) {
+		self.tree.@change(cx ; kit::FileTree* ft) {
 			ok = ft.load(target);
 			if (ok) ft.set_active(self.active_path());
 		};
@@ -730,7 +730,7 @@ fn bool can_reuse_empty_tab(Workspace* self, Cx* cx) @private {
 
 fn void sync_tree_active(Workspace* self, Cx* cx) @private {
 	String path = self.active_path();
-	self.tree.@change(cx ; kit_candidates::FileTree* ft) {
+	self.tree.@change(cx ; kit::FileTree* ft) {
 		ft.set_active(path);
 	};
 }
@@ -821,16 +821,16 @@ fn String tab_parent_hint(Workspace* self, sz index) @private {
 fn void render_title_bar(Workspace* self, Cx* cx, Tab* active, bool active_modified) @private {
 	String workspace_label = self.root_dir.len ? file_name(self.root_dir) : "qbed";
 	String document_label = active ? display_path(active.path, self.root_dir) : "";
-	kit_candidates::title_bar(
+	kit::title_bar(
 		cx,
-		kit_candidates::platform_title_bar_options(
-			workspace: workspace_label,
-			document: document_label,
-			modified: active_modified,
-			on_minimize: cx.on_click(&Workspace.minimize),
-			on_maximize: cx.on_click(&Workspace.toggle_maximized),
-			on_close: cx.on_click(&Workspace.request_close)
-		)
+		{
+			.title = workspace_label,
+			.detail = document_label,
+			.modified = active_modified,
+			.on_minimize = cx.on_click(&Workspace.minimize),
+			.on_maximize = cx.on_click(&Workspace.toggle_maximized),
+			.on_close = cx.on_click(&Workspace.request_close),
+		}
 	);
 }
 
@@ -966,7 +966,7 @@ fn void render_tab_bar(Workspace* self, Cx* cx, Theme* t, bool sidebar_open) @pr
 		.hover = { .bg = t.hover },
 		.cursor = POINTER,
 	};
-	kit_candidates::TabItem[] items = mem::temp_array(kit_candidates::TabItem, self.tabs.len());
+	kit::TabItem[] items = mem::temp_array(kit::TabItem, self.tabs.len());
 	foreach (i, &tab : self.tabs) {
 		items[i] = {
 			.id = tab.id,
@@ -985,7 +985,7 @@ fn void render_tab_bar(Workspace* self, Cx* cx, Theme* t, bool sidebar_open) @pr
 			};
 			cx.box({ .w = 1, .h = TAB_BAR_HEIGHT, .bg = t.border });
 		}
-		kit_candidates::@tab_strip(
+		kit::@tab_strip(
 			cx,
 			items,
 			self.active,
@@ -1084,14 +1084,14 @@ fn void render_unsaved_dialog(Workspace* self, Cx* cx, Theme* t, sz modified_cou
 		modified_count
 	)
 		: "Your changes will be lost if you don't save them.";
-	kit_candidates::confirm_dialog(
+	kit::confirm_dialog(
 		cx,
 		{
 			.title = title,
 			.message = body,
-			.confirm_label = "Save",
-			.cancel_label = "Cancel",
-			.discard_label = "Don't Save",
+			.confirm = "Save",
+			.cancel = "Cancel",
+			.discard = "Don't Save",
 			.on_confirm = cx.on_click(&Workspace.confirm_save),
 			.on_cancel = cx.on_click(&Workspace.cancel_pending),
 			.on_discard = cx.on_click(&Workspace.confirm_discard),
