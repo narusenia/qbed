@@ -264,3 +264,34 @@ fn void open_file_replaces_buffer_and_reports_missing_files() {
 		test::eq(ws.get(&app)!!.path, file_path); // failed open keeps current file
 	};
 }
+
+fn void cli_loader_reads_file_handles_empty_args_and_rejects_directories() {
+	@pool() {
+		qbed::InitialFile empty = qbed::load_initial_file(tmem, { "qbed" })!!;
+		test::eq(empty.path, "");
+		test::eq(empty.text, "");
+
+		path::Path dir = path::temp_directory(tmem)!!;
+		test::eq(@catch(qbed::load_initial_file(tmem, { "qbed", dir })), qbed::IS_DIRECTORY);
+
+		path::Path tmp = dir.tappend("qbed_step1_cli_test.c3")!!;
+		String file_path = tmp;
+		file::save(file_path, "module sample;\n")!!;
+		defer (void)file::delete(file_path);
+
+		qbed::InitialFile loaded = qbed::load_initial_file(tmem, { "qbed", file_path })!!;
+		test::eq(loaded.path, file_path);
+		test::eq(loaded.text, "module sample;\n");
+
+		path::Path missing = dir.tappend("qbed_step1_cli_missing_999.c3")!!;
+		test::@check(@catch(qbed::load_initial_file(tmem, { "qbed", missing })) != (fault) { });
+	};
+}
+
+fn void loading_editor_font_succeeds_or_falls_back_cleanly() {
+	App app;
+	app.init(mem);
+	defer app.free();
+	FontId id = qbed::load_editor_font(&app);
+	test::@check(id == 0 || app.fonts.loaded);
+}
