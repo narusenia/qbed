@@ -17,7 +17,7 @@ qbed is a code editor in the spirit of Zed, with a look of its own, written in C
 - **Build on qbui's kit**: the editor is the kit's `Editor` with `TextLook`; panels, lists, menus and dialogs come from the kit or `kit::headless`. qbed gives them its own look through themes and looks, not by writing its own controls, unless the kit has none.
 - **Tools and tasks**: mise (`mise.toml`). `mise run test` (tests, then the format check), `mise run fmt`, `mise run run`. Without mise: `c3ro -q test`, `c3ro -q fmt`, `c3ro run`.
 - **Platforms**: macOS, Linux and Windows. Keep platform code out of qbed; it goes through qbui. Before a commit that touches more than one file, run `mise run test`.
-- **Tests**: new logic gets a unit test in `test/`, driving qbui's `App` without a window the way `../qbui/kit/test/editor_test.c3` does.
+- **Tests**: new logic gets a unit test in `test/`, driving qbui's `App` without a window the way `../qbui/libs/kit/test/editor_test.c3` does.
 - **Git**: local repository, no remote yet. Commit straight to `main`. Conventional Commits prefix, one English line, one logical unit per commit, no attribution lines.
 - **Language**: everything in English (docs, code, comments, commit messages).
 - **Docs consistency**: when a piece of work changes the plan, update `docs/roadmap.md`; record a decision with reasons as an ADR in `docs/adr/` (`NNNN-short-name.md`).

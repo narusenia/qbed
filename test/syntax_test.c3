@@ -188,8 +188,8 @@ fn void c3_highlights_qbed_and_qbui_source_files_without_overlapping_runs() {
 		"src/theme.c3",
 		"src/commands.c3",
 		"src/syntax/syntax.c3",
-		"../qbui/kit/src/editor.c3",
-		"../qbui/core/src/app.c3",
+		"../qbui/libs/kit/src/editor.c3",
+		"../qbui/libs/core/src/app.c3",
 	};
 	foreach (f : files) {
 		qbed_syntax_test::verify_source_file_highlights(&engine, f, C3, min_runs: 50, check_no_errors: true);

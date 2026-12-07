@@ -1,5 +1,5 @@
 {
-  "dependencies": [ "flex", "harfbuzz", "qbui", "qbui_core", "qbui_kit", "qbui_macos", "rope", "text", "tree_sitter", "tree_sitter_c3", "tree_sitter_json", "tree_sitter_markdown", "tree_sitter_toml" ],
+  "dependencies": [ "flex", "harfbuzz", "qbui", "qbui_core", "qbui_kit", "qbui_lucide", "qbui_macos", "rope", "text", "tree_sitter", "tree_sitter_c3", "tree_sitter_json", "tree_sitter_markdown", "tree_sitter_toml" ],
   "dependency-search-paths": [ ".c3ro/deps" ],
   "langrev": "1",
   "version": "0.1.0",
