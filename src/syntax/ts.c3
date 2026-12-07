@@ -19,6 +19,15 @@ struct Range {
 	uint end_byte;
 }
 
+struct InputEdit {
+	uint start_byte;
+	uint old_end_byte;
+	uint new_end_byte;
+	Point start_point;
+	Point old_end_point;
+	Point new_end_point;
+}
+
 struct Node {
 	uint[4] context;
 	void* id;
@@ -74,6 +83,7 @@ extern fn Tree parser_parse_string(
 ) @cname("ts_parser_parse_string");
 
 extern fn void tree_delete(Tree self) @cname("ts_tree_delete");
+extern fn void tree_edit(Tree self, InputEdit* edit) @cname("ts_tree_edit");
 extern fn Node tree_root_node(Tree self) @cname("ts_tree_root_node");
 
 extern fn uint node_start_byte(Node self) @cname("ts_node_start_byte");

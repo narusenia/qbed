@@ -21,6 +21,8 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 
 ## Open
 
+## Fixed
+
 ### Editor.highlight lacks user context, line index and theme
 
 - Step: 4
@@ -28,9 +30,8 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 - Got: `kit::Highlighter` (`qbui_kit` `src/editor.c3:46`) is `fn void(String line, List{TextRun}* runs)` and `Editor.render` (`qbui_kit` `src/editor.c3:862-866`) calls `self.highlight(layout.text, &runs)` inside `cx.@list` with only the single line string (already spliced with active IME composition text) and no user-data pointer, no 0-based line index (`row`) or buffer byte offset, and no `Theme*`. A highlighter callback therefore cannot tell which `Editor`/tab is rendering when multiple tabs render in one frame (e.g. on a theme switch), cannot map a scrolled visible line back to its position in a full-document syntax tree (especially when identical lines appear both inside and outside multi-line block comments), cannot adapt syntax colors directly to light/dark themes, and cannot distinguish spliced IME composition bytes from document bytes.
 - Expected: A stateful, context-aware highlighter hook on `kit::Editor` (for example `fn void(void* data, Editor* editor, sz row, String line, Theme* theme, List{TextRun}* runs)` with a `void* highlight_data` field or an interface), or pre-composition highlighting where `Editor` shifts runs around the active composition.
 - Smallest code: `qbui_kit` `src/editor.c3:46, 862-866` (`alias Highlighter` and `self.highlight(layout.text, &runs)`), `src/workspace.c3` (`create_workspace`, `HighlightRenderPass`, `begin_highlight_pass`, `workspace_editor_look`, `workspace_editor_highlight`).
-- Workaround in qbed: `shortcut:` comments in `src/workspace.c3` (`create_workspace` creates `Workspace` before any tab `Editor` so `Workspace.render` always runs first; `begin_highlight_pass` queues dirty editors in slot order, `workspace_editor_look` pops each editor and captures `theme.dark`, and `workspace_editor_highlight` mirrors `cx.@list`'s starting-row calculation and `Editor`'s IME composition offset).
-
-## Fixed
+- Workaround in qbed: removed; `src/workspace.c3` now uses `editor.highlight_data` with the new `kit::Highlighter` signature and feeds `ts_tree_edit` from `editor.buffer.on_change` / `change_data`.
+- Fixed in qbui e12be01 (`feat/highlighter-document-state`): `kit::Highlighter` is now `fn void(void* data, Theme* theme, sz row, String line, List{TextRun}* runs)` with `editor.highlight_data` (passing `line` without IME composition and shifting runs around it), and `editor.buffer.on_change` / `change_data` (`rope::ChangeFn`) reports every edit, undo, redo and `set_text` with start/old_end/new_end bytes, lines and columns for `ts_tree_edit`.
 
 ### Menu bar intercepts chords before focused elements and swallows disabled items
 

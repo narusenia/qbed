@@ -210,13 +210,12 @@ struct SyntaxTree {
 	ts::Tree primary;
 	ts::Tree inline_tree;
 	List{FenceInjection} injections;
-	ulong parsed_revision;
-	bool parsed;
+	bool dirty;
 }
 
 <* Set up an empty SyntaxTree for `language` using `allocator`. *>
 fn void SyntaxTree.init(&self, Allocator allocator, Language language = PLAIN) {
-	*self = { .allocator = allocator, .language = language };
+	*self = { .allocator = allocator, .language = language, .dirty = language != PLAIN };
 	self.injections.init(allocator);
 }
 
@@ -231,24 +230,53 @@ fn void SyntaxTree.set_language(&self, Language language) {
 	if (self.language == language) return;
 	self.language = language;
 	clear_trees(self);
-	self.parsed = false;
+	self.dirty = language != PLAIN;
 }
 
-<* Parse the full document `text` at `revision` into `self` using `engine`. *>
-fn void SyntaxTree.parse(&self, SyntaxEngine* engine, String text, ulong revision = 0) {
+<* Parse the full document `text` from scratch into `self` using `engine`. *>
+fn void SyntaxTree.parse(&self, SyntaxEngine* engine, String text) {
 	clear_trees(self);
-	self.parsed_revision = revision;
-	self.parsed = true;
-	if (self.language == PLAIN || !engine.parser) return;
+	self.reparse(engine, text);
+}
+
+<* Record a buffer edit on `self` via `ts_tree_edit` so the next `reparse` reuses unchanged subtrees. *>
+fn void SyntaxTree.apply_edit(&self, rope::Change change) {
+	self.dirty = true;
+	if (!self.primary) return;
+	ts::InputEdit edit = {
+		.start_byte = (uint)change.start,
+		.old_end_byte = (uint)change.old_end,
+		.new_end_byte = (uint)change.new_end,
+		.start_point = { .row = (uint)change.start_line, .column = (uint)change.start_column },
+		.old_end_point = { .row = (uint)change.old_end_line, .column = (uint)change.old_end_column },
+		.new_end_point = { .row = (uint)change.new_end_line, .column = (uint)change.new_end_column },
+	};
+	ts::tree_edit(self.primary, &edit);
+}
+
+<* Incrementally re-parse `text` into `self` using `engine`, passing any edited `primary` tree as `old_tree`. *>
+fn void SyntaxTree.reparse(&self, SyntaxEngine* engine, String text) {
+	self.dirty = false;
+	if (self.language == PLAIN || !engine.parser) {
+		clear_trees(self);
+		return;
+	}
 
 	CompiledGrammar* g = ensure_grammar(engine, grammar_for_language(self.language));
-	if (!g || !g.language) return;
+	if (!g || !g.language) {
+		clear_trees(self);
+		return;
+	}
 	ts::parser_set_included_ranges(engine.parser, null, 0);
 	if (!ts::parser_set_language(engine.parser, g.language)) {
 		logging::error("tree-sitter failed to set language %s", self.language.display_name);
+		clear_trees(self);
 		return;
 	}
-	self.primary = ts::parser_parse_string(engine.parser, null, text.ptr, (uint)text.len);
+	ts::Tree old = self.primary;
+	self.primary = ts::parser_parse_string(engine.parser, old, text.ptr, (uint)text.len);
+	if (old) ts::tree_delete(old);
+	clear_injections(self);
 	if (self.language == MARKDOWN && self.primary) {
 		parse_markdown_injections(self, engine, text);
 	}
@@ -296,8 +324,7 @@ fn void SyntaxTree.highlight_tokens(&self, SyntaxEngine* engine, sz start_byte, 
 
 <*
  Append sorted, non-overlapping `TextRun`s for byte range `[start_byte, end_byte)` (offsets relative to `start_byte`)
- colored with `palette`. When `comp_at >= 0` and `comp_len > 0`, shifts offsets past an active IME composition spliced
- into the line at `comp_at`.
+ colored with `palette`.
 *>
 fn void SyntaxTree.highlight_range(
 	&self,
@@ -305,9 +332,7 @@ fn void SyntaxTree.highlight_range(
 	sz start_byte,
 	sz end_byte,
 	SyntaxPalette* palette,
-	List{TextRun}* runs,
-	sz comp_at = -1,
-	sz comp_len = 0
+	List{TextRun}* runs
 ) {
 	if (!self.primary || self.language == PLAIN || end_byte <= start_byte) return;
 	@pool() {
@@ -317,29 +342,24 @@ fn void SyntaxTree.highlight_range(
 		foreach (span : spans) {
 			Color color = palette.color(span.kind);
 			if (!color.a) continue;
-			bool underline = span.kind == LINK;
-			push_shifted_run(runs, span.start, span.end, color, underline, comp_at, comp_len);
+			runs.push({ .start = span.start, .end = span.end, .color = color, .underline = span.kind == LINK });
 		}
 	};
 }
 
-<*
- Append sorted, non-overlapping `TextRun`s for 0-based `line` of `text` colored with `palette`.
-*>
+<* Append sorted, non-overlapping `TextRun`s for 0-based `line` of `text` colored with `palette`. *>
 fn void SyntaxTree.highlight_line(
 	&self,
 	SyntaxEngine* engine,
 	rope::Rope* text,
 	sz line,
 	SyntaxPalette* palette,
-	List{TextRun}* runs,
-	sz comp_at = -1,
-	sz comp_len = 0
+	List{TextRun}* runs
 ) {
 	if (line < 0 || line >= text.line_count()) return;
 	sz start = text.line_start(line);
 	sz end = line + 1 < text.line_count() ? text.line_start(line + 1) - 1 : text.len();
-	self.highlight_range(engine, start, end, palette, runs, comp_at, comp_len);
+	self.highlight_range(engine, start, end, palette, runs);
 }
 
 struct SpanCapture @private {
@@ -352,11 +372,7 @@ struct SpanCapture @private {
 	TokenKind kind;
 }
 
-fn void clear_trees(SyntaxTree* self) @private {
-	if (self.primary) {
-		ts::tree_delete(self.primary);
-		self.primary = null;
-	}
+fn void clear_injections(SyntaxTree* self) @private {
 	if (self.inline_tree) {
 		ts::tree_delete(self.inline_tree);
 		self.inline_tree = null;
@@ -365,6 +381,14 @@ fn void clear_trees(SyntaxTree* self) @private {
 		if (inj.tree) ts::tree_delete(inj.tree);
 	}
 	self.injections.clear();
+}
+
+fn void clear_trees(SyntaxTree* self) @private {
+	if (self.primary) {
+		ts::tree_delete(self.primary);
+		self.primary = null;
+	}
+	clear_injections(self);
 }
 
 fn GrammarSlot grammar_for_language(Language lang) @private {
@@ -668,27 +692,6 @@ fn void flatten_captures(SpanCapture[] captures, sz line_len, List{TokenSpan}* o
 			out.push({ .start = a, .end = b, .kind = best.kind });
 		}
 	}
-}
-
-fn void push_shifted_run(
-	List{TextRun}* runs,
-	sz start,
-	sz end,
-	Color color,
-	bool underline,
-	sz comp_at,
-	sz comp_len
-) @private {
-	if (comp_at < 0 || comp_len <= 0 || end <= comp_at) {
-		runs.push({ .start = start, .end = end, .color = color, .underline = underline });
-		return;
-	}
-	if (start >= comp_at) {
-		runs.push({ .start = start + comp_len, .end = end + comp_len, .color = color, .underline = underline });
-		return;
-	}
-	runs.push({ .start = start, .end = comp_at, .color = color, .underline = underline });
-	runs.push({ .start = comp_at + comp_len, .end = end + comp_len, .color = color, .underline = underline });
 }
 
 fn TokenKind map_capture_name(String name, bool* ignored) @private {

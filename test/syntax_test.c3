@@ -67,7 +67,7 @@ fn void verify_source_file_highlights(
 		syntax::SyntaxTree tree;
 		tree.init(mem, lang);
 		defer tree.free();
-		tree.parse(engine, text, 1);
+		tree.parse(engine, text);
 		test::@check(tree.primary != null, "failed to parse %s", file_path);
 		if (check_no_errors) {
 			test::@check(!ts::node_has_error(ts::tree_root_node(tree.primary)), "parse error in %s", file_path);
@@ -137,7 +137,7 @@ fn void c3_highlights_declarations_comments_doc_comments_strings_and_nested_bloc
 	syntax::SyntaxTree tree;
 	tree.init(mem, C3);
 	defer tree.free();
-	tree.parse(&engine, code, 1);
+	tree.parse(&engine, code);
 	test::@check(tree.primary != null);
 
 	@pool() {
@@ -214,7 +214,7 @@ fn void markdown_highlights_blocks_inline_spans_links_and_injected_c3_fences() {
 	syntax::SyntaxTree tree;
 	tree.init(mem, MARKDOWN);
 	defer tree.free();
-	tree.parse(&engine, md, 1);
+	tree.parse(&engine, md);
 	test::@check(tree.primary != null);
 	test::@check(tree.inline_tree != null);
 	test::eq(tree.injections.len(), 1);
@@ -259,7 +259,7 @@ fn void json_highlights_keys_strings_escapes_numbers_and_constants() {
 	syntax::SyntaxTree tree;
 	tree.init(mem, JSON);
 	defer tree.free();
-	tree.parse(&engine, doc, 1);
+	tree.parse(&engine, doc);
 
 	@pool() {
 		List{syntax::TokenSpan} spans;
@@ -295,7 +295,7 @@ fn void toml_highlights_tables_keys_strings_numbers_booleans_and_comments() {
 	syntax::SyntaxTree tree;
 	tree.init(mem, TOML);
 	defer tree.free();
-	tree.parse(&engine, doc, 1);
+	tree.parse(&engine, doc);
 
 	@pool() {
 		List{syntax::TokenSpan} spans;
@@ -423,7 +423,7 @@ fn void saving_untitled_tab_with_extension_enables_syntax_highlighting() {
 	App app;
 	defer app.free();
 	WorkspaceHandle ws = qbed_syntax_test::@open_ws(&app, text: "key = \"value\"\n");
-	test::eq(ws.get(&app)!!.active_tab().syntax.language, syntax::Language.PLAIN);
+	test::eq(ws.get(&app)!!.active_tab().syntax.tree.language, syntax::Language.PLAIN);
 
 	@pool() {
 		path::Path tmp = path::temp_directory(tmem)!!.tappend("qbed_step4_save_as.toml")!!;
@@ -432,11 +432,72 @@ fn void saving_untitled_tab_with_extension_enables_syntax_highlighting() {
 		test::@check(ws.get(&app)!!.save_to(&cx, tmp));
 		qbed_syntax_test::@step_app(&app);
 
-		test::eq(ws.get(&app)!!.active_tab().syntax.language, syntax::Language.TOML);
+		test::eq(ws.get(&app)!!.active_tab().syntax.tree.language, syntax::Language.TOML);
 		sz skip = 0;
 		Element* toml_line = qbed_syntax_test::find_styled_line(app.root_tree(), "key = \"value\"", &skip);
 		test::@check(toml_line != null);
 		test::eq(qbed_syntax_test::run_color_at(toml_line.runs, 0), qbed::DARK_SYNTAX.property);
 		test::eq(qbed_syntax_test::run_color_at(toml_line.runs, 6), qbed::DARK_SYNTAX.string);
 	};
+}
+
+fn void incremental_edits_undo_redo_multicaret_and_set_text_update_syntax_tree() {
+	String source = "int a = 1;\nint b = 2;\n";
+
+	App app;
+	defer app.free();
+	WorkspaceHandle ws = qbed_syntax_test::@open_ws(&app, path: "inc.c3", text: source);
+	kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
+
+	// insert `/* ` at start of line 0 -> turns both lines into a block comment via on_change + ts_tree_edit
+	app.text({ .kind = TEXT, .text = "/* " });
+	qbed_syntax_test::@step_app(&app);
+	sz skip = 0;
+	Element* line1 = qbed_syntax_test::find_styled_line(app.root_tree(), "int b = 2;", &skip);
+	test::@check(line1 != null);
+	test::eq(qbed_syntax_test::run_color_at(line1.runs, 0), qbed::DARK_SYNTAX.comment);
+
+	// undo reverts line 1 back to normal C3 code
+	Cx ed_cx = { .app = &app, .entity = ws.get(&app)!!.active_editor().index };
+	ed.act(&ed_cx, UNDO);
+	(void)ws.get(&app)!!.active_editor().notify(&app);
+	qbed_syntax_test::@step_app(&app);
+	skip = 0;
+	line1 = qbed_syntax_test::find_styled_line(app.root_tree(), "int b = 2;", &skip);
+	test::@check(line1 != null);
+	test::eq(qbed_syntax_test::run_color_at(line1.runs, 0), qbed::DARK_SYNTAX.type);
+	test::eq(qbed_syntax_test::run_color_at(line1.runs, 8), qbed::DARK_SYNTAX.number);
+
+	// redo restores the block comment
+	ed.act(&ed_cx, REDO);
+	(void)ws.get(&app)!!.active_editor().notify(&app);
+	qbed_syntax_test::@step_app(&app);
+	skip = 0;
+	line1 = qbed_syntax_test::find_styled_line(app.root_tree(), "int b = 2;", &skip);
+	test::@check(line1 != null);
+	test::eq(qbed_syntax_test::run_color_at(line1.runs, 0), qbed::DARK_SYNTAX.comment);
+
+	// set_text notifies on_change and reparses the replacement text
+	ed.set_text("fn void ok() {}\nint c = 3;\n");
+	(void)ws.get(&app)!!.active_editor().notify(&app);
+	qbed_syntax_test::@step_app(&app);
+	skip = 0;
+	Element* fn_line = qbed_syntax_test::find_styled_line(app.root_tree(), "fn void ok() {}", &skip);
+	test::@check(fn_line != null);
+	test::eq(qbed_syntax_test::run_color_at(fn_line.runs, 0), qbed::DARK_SYNTAX.keyword);
+	test::eq(qbed_syntax_test::run_color_at(fn_line.runs, 3), qbed::DARK_SYNTAX.type);
+	test::eq(qbed_syntax_test::run_color_at(fn_line.runs, 8), qbed::DARK_SYNTAX.function);
+
+	// multi-caret edit fires two on_change edits before a single incremental reparse
+	ed.set_caret(0);
+	ed.add_caret(16);
+	app.text({ .kind = TEXT, .text = "// " });
+	qbed_syntax_test::@step_app(&app);
+	skip = 0;
+	Element* c0 = qbed_syntax_test::find_styled_line(app.root_tree(), "// fn void ok() {}", &skip);
+	skip = 0;
+	Element* c1 = qbed_syntax_test::find_styled_line(app.root_tree(), "// int c = 3;", &skip);
+	test::@check(c0 != null && c1 != null);
+	test::eq(qbed_syntax_test::run_color_at(c0.runs, 3), qbed::DARK_SYNTAX.comment);
+	test::eq(qbed_syntax_test::run_color_at(c1.runs, 3), qbed::DARK_SYNTAX.comment);
 }

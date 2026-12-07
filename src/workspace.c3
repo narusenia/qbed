@@ -1,7 +1,7 @@
 // Multi-tab workspace view: custom title bar, collapsible file tree sidebar, tab strip, code editors,
 // menus, status bar, and unsaved-changes confirmation.
 module qbed;
-import qbed::logging, qbed::syntax, qbui, qbui::kit, qbui::entity, rope, std::collections::list, std::io::file, std::io::path, std::math, std::os::env;
+import qbed::logging, qbed::syntax, qbui, qbui::kit, qbui::entity, rope, std::collections::list, std::io::file, std::io::path, std::os::env;
 
 <* Height of the top tab strip, custom title bar and matching sidebar header, in logical pixels. *>
 const float TAB_BAR_HEIGHT = kit::TAB_STRIP_HEIGHT;
@@ -29,12 +29,19 @@ struct CaretPosition {
 	sz column;
 }
 
+<* Heap-owned per-tab syntax state passed to `kit::Editor.highlight_data` and `rope::Buffer.change_data`. *>
+struct TabSyntax {
+	syntax::SyntaxEngine* engine;
+	syntax::SyntaxTree tree;
+	rope::Buffer* buffer;
+}
+
 <* One open file (or untitled buffer) represented as a tab in a workspace. *>
 struct Tab {
 	ulong id; // stable non-zero id for element keys and pending dialog targeting
 	entity::Handle{kit::Editor} editor;
 	String path; // heap path on disk; empty when untitled
-	syntax::SyntaxTree syntax;
+	TabSyntax* syntax; // heap-allocated so its address stays stable across `Workspace.tabs` resizes
 }
 
 <* The main view of a qbed window: title bar, optional workspace folder, file tree sidebar, open tabs and status bar. *>
@@ -44,7 +51,7 @@ struct Workspace {
 	ulong next_tab_id;
 	FontId font; // monospace font used for newly opened editors
 	bool wrap; // line wrap setting shared by editors in this workspace
-	syntax::SyntaxEngine syntax;
+	syntax::SyntaxEngine* syntax; // heap-allocated so tab highlight callbacks hold a stable pointer
 	entity::Handle{kit::MenuBar} bar;
 	entity::Handle{kit::Split} sidebar;
 	entity::Handle{kit::FileTree} tree;
@@ -93,28 +100,27 @@ fn entity::Handle{Workspace} create_workspace(
 	ws.tabs.init(mem);
 	ws.palette_commands.init(mem);
 	ws.palette_files.init(mem);
+	ws.syntax = alloc::new(mem, syntax::SyntaxEngine);
 	ws.syntax.init(mem);
 	if (root_dir.len) replace_string(&ws.root_dir, root_dir);
-	// shortcut: qbui gap Editor.highlight lacks user context, line index and theme, remove when qbui has it
-	// create Workspace before any tab Editor so Workspace.render runs before every Editor.render in App.frame
-	entity::Handle{Workspace} handle = entity::create(app, ws);
 	if (path.len || text.len || !root_dir.len) {
-		Workspace* created = handle.get(app)!!;
-		created.tabs.push(make_tab(created, app, path, text));
-		created.active = 0;
+		ws.tabs.push(make_tab(&ws, app, path, text));
+		ws.active = 0;
 	}
-	return handle;
+	return entity::create(app, ws);
 }
 
 <* Free the workspace's owned strings, syntax engine and tab list. *>
 fn void Workspace.free(&self) {
-	clear_highlight_pass(self);
 	foreach (&tab : self.tabs) {
 		if (tab.path.ptr) tab.path.free(mem);
-		tab.syntax.free();
+		free_tab_syntax(tab.syntax);
 	}
 	self.tabs.free();
-	self.syntax.free();
+	if (self.syntax) {
+		self.syntax.free();
+		alloc::free(mem, self.syntax);
+	}
 	self.palette_commands.free();
 	free_workspace_files(&self.palette_files);
 	self.palette_files.free();
@@ -247,10 +253,9 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 		if (can_reuse_empty_tab(self, cx)) {
 			Tab* tab = &self.tabs[0];
 			kit::Editor* e = tab.editor.get(cx)!!;
+			tab.syntax.tree.set_language(syntax::language_for_path(target));
 			e.set_text((String)data);
 			replace_string(&tab.path, target);
-			tab.syntax.set_language(syntax::language_for_path(target));
-			tab.syntax.parse(&self.syntax, (String)data, e.revision);
 			(void)tab.editor.notify(cx);
 			self.active = 0;
 		} else {
@@ -637,7 +642,6 @@ fn void Workspace.render(&self, Cx* cx) {
 			modified_count++;
 		}
 	}
-	begin_highlight_pass(self, cx);
 	Tab* active = self.active_tab();
 	kit::Editor* active_ed = active ? active.editor.get(cx)!! : null;
 	bool active_modified = active_ed ? active_ed.modified() : false;
@@ -688,21 +692,36 @@ fn void Workspace.render(&self, Cx* cx) {
 
 fn Tab make_tab(Workspace* self, App* app, String path, String text) @private {
 	kit::Editor code = kit::editor(text, self.font, EDITOR_FONT_SIZE);
-	code.look_of = &workspace_editor_look;
+	code.look_of = &editor_look;
 	code.completion_look_of = &completion_look;
-	code.highlight = &workspace_editor_highlight;
 	code.complete_words = true;
 	code.wrap = self.wrap;
-	syntax::SyntaxTree tree;
-	tree.init(mem, syntax::language_for_path(path));
-	tree.parse(&self.syntax, text, code.revision);
+
+	entity::Handle{kit::Editor} editor_handle = entity::create(app, code);
+	kit::Editor* ed = editor_handle.get(app)!!;
+
+	TabSyntax* state = alloc::new(mem, TabSyntax, { .engine = self.syntax, .buffer = &ed.buffer });
+	state.tree.init(mem, syntax::language_for_path(path));
+	state.tree.parse(self.syntax, text);
+
+	ed.highlight = &workspace_editor_highlight;
+	ed.highlight_data = state;
+	ed.buffer.on_change = &workspace_buffer_changed;
+	ed.buffer.change_data = state;
+
 	ulong id = self.next_tab_id++;
 	return {
 		.id = id,
-		.editor = entity::create(app, code),
+		.editor = editor_handle,
 		.path = path.len ? path.copy(mem) : (String) { },
-		.syntax = tree,
+		.syntax = state,
 	};
+}
+
+fn void free_tab_syntax(TabSyntax* state) @private {
+	if (!state) return;
+	state.tree.free();
+	alloc::free(mem, state);
 }
 
 fn void replace_string(String* dst, String src) @private {
@@ -764,7 +783,7 @@ fn bool save_tab_to(Workspace* self, Cx* cx, sz index, String path) @private {
 			return false;
 		}
 		replace_string(&tab.path, normalized_path(path));
-		tab.syntax.set_language(syntax::language_for_path(tab.path));
+		tab.syntax.tree.set_language(syntax::language_for_path(tab.path));
 	};
 	e.mark_saved();
 	(void)tab.editor.notify(cx);
@@ -797,7 +816,13 @@ fn bool write_tab(Workspace* self, Cx* cx, sz index, bool ask) @private {
 fn void remove_tab(Workspace* self, Cx* cx, sz index) @private {
 	Tab tab = self.tabs[index];
 	if (tab.path.ptr) tab.path.free(mem);
-	tab.syntax.free();
+	if (try ed = tab.editor.get(cx)) {
+		ed.highlight = null;
+		ed.highlight_data = null;
+		ed.buffer.on_change = null;
+		ed.buffer.change_data = null;
+	}
+	free_tab_syntax(tab.syntax);
 	(void)tab.editor.release(cx);
 	self.tabs.remove_at(index);
 
@@ -1085,7 +1110,7 @@ fn void render_status_bar(Workspace* self, Cx* cx, Tab* active, kit::Editor* e, 
 			}
 			if (active && e) {
 				cx.text(
-					active.syntax.language.display_name,
+					active.syntax.tree.language.display_name,
 					{ .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
 				);
 			}
@@ -1126,101 +1151,20 @@ fn void render_unsaved_dialog(Workspace* self, Cx* cx, Theme* t, sz modified_cou
 	);
 }
 
-// shortcut: qbui gap Editor.highlight lacks user context, line index and theme, remove when qbui has it
-const sz HIGHLIGHT_QUEUE_CAP @private = 64;
-
-struct HighlightRenderEntry @private {
-	Workspace* workspace;
-	ulong tab_id;
-	uint slot_index;
-	kit::Editor* editor;
+fn void workspace_buffer_changed(void* data, rope::Buffer* buffer, rope::Change change) @private {
+	TabSyntax* state = data;
+	if (!state) return;
+	state.tree.apply_edit(change);
 }
 
-struct HighlightRenderPass @private {
-	HighlightRenderEntry[HIGHLIGHT_QUEUE_CAP] queue;
-	sz count;
-	sz next;
-	HighlightRenderEntry current;
-	bool active;
-	bool dark;
-	bool row_ready;
-	sz row;
-}
-
-HighlightRenderPass highlight_pass @private;
-
-fn void clear_highlight_pass(Workspace* self) @private {
-	if (highlight_pass.current.workspace == self) highlight_pass.active = false;
-	for (sz i = 0; i < highlight_pass.count; i++) {
-		if (highlight_pass.queue[i].workspace == self) {
-			highlight_pass = { };
-			return;
-		}
+fn void workspace_editor_highlight(void* data, Theme* theme, sz row, String line, List{TextRun}* runs) @private {
+	TabSyntax* state = data;
+	if (!state || !state.engine || !state.buffer || state.tree.language == PLAIN) return;
+	if (state.tree.dirty) {
+		@pool() {
+			state.tree.reparse(state.engine, state.buffer.text.to_string(tmem));
+		};
 	}
-}
-
-fn void begin_highlight_pass(Workspace* self, Cx* cx) @private {
-	highlight_pass = { };
-	foreach (&tab : self.tabs) {
-		kit::Editor* e = tab.editor.get(cx)!!;
-		if (!tab.syntax.parsed || tab.syntax.parsed_revision != e.revision) {
-			@pool() {
-				tab.syntax.parse(&self.syntax, e.text(tmem), e.revision);
-			};
-		}
-		if (tab.editor.index < cx.app.entities.slots.len() && cx.app.entities.slots[tab.editor.index].dirty
-			&& highlight_pass.count < HIGHLIGHT_QUEUE_CAP) {
-			highlight_pass.queue[highlight_pass.count++] = {
-				.workspace = self,
-				.tab_id = tab.id,
-				.slot_index = tab.editor.index,
-				.editor = e,
-			};
-		}
-	}
-	for (sz i = 1; i < highlight_pass.count; i++) {
-		for (sz j = i; j > 0 && highlight_pass.queue[j].slot_index < highlight_pass.queue[j - 1].slot_index; j--) {
-			HighlightRenderEntry tmp = highlight_pass.queue[j];
-			highlight_pass.queue[j] = highlight_pass.queue[j - 1];
-			highlight_pass.queue[j - 1] = tmp;
-		}
-	}
-}
-
-fn kit::TextLook workspace_editor_look(Theme* t) @private {
-	if (highlight_pass.next < highlight_pass.count) {
-		highlight_pass.current = highlight_pass.queue[highlight_pass.next++];
-		highlight_pass.active = true;
-		highlight_pass.dark = t.dark;
-		highlight_pass.row_ready = false;
-		highlight_pass.row = 0;
-	} else {
-		highlight_pass.active = false;
-	}
-	return editor_look(t);
-}
-
-fn void workspace_editor_highlight(String line, List{TextRun}* runs) @private {
-	if (!highlight_pass.active || !highlight_pass.current.workspace || !highlight_pass.current.editor) return;
-	Workspace* ws = highlight_pass.current.workspace;
-	sz idx = find_tab_by_id(ws, highlight_pass.current.tab_id);
-	if (idx < 0) return;
-	Tab* tab = &ws.tabs[idx];
-	kit::Editor* e = highlight_pass.current.editor;
-	if (!highlight_pass.row_ready) {
-		sz count = e.rows.len();
-		highlight_pass.row = count ? e.rows.row_at(math::max(e.scroll.y - e.text_top, 0f)) : 0;
-		highlight_pass.row_ready = true;
-	}
-	sz row = highlight_pass.row++;
-	if (tab.syntax.language == PLAIN || row < 0 || row >= e.buffer.text.line_count()) return;
-
-	sz comp_at = -1;
-	sz comp_len = e.composition.len();
-	if (comp_len > 0 && e.selections.len()) {
-		sz caret = e.selections[e.primary].caret;
-		if (e.buffer.text.line_of(caret) == row) comp_at = caret - e.buffer.text.line_start(row);
-	}
-	syntax::SyntaxPalette palette = highlight_pass.dark ? DARK_SYNTAX : LIGHT_SYNTAX;
-	tab.syntax.highlight_line(&ws.syntax, &e.buffer.text, row, &palette, runs, comp_at, comp_len);
+	syntax::SyntaxPalette palette = syntax_palette(theme);
+	state.tree.highlight_line(state.engine, &state.buffer.text, row, &palette, runs);
 }
