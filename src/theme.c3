@@ -524,9 +524,9 @@ fn headless::DockLook workspace_dock_look(Theme* t) {
 	look.sheet_header.h = DOCK_TAB_HEIGHT;
 	look.label.px = t.space * 1.75f;
 	look.label.gap = t.space;
-	look.document_label.pl = t.space * 2;
-	look.document_label.pr = t.space * 1.25f;
-	look.document_label.gap = t.space * 1.25f;
+	look.tab_strip.label.pl = t.space * 2;
+	look.tab_strip.label.pr = t.space * 1.25f;
+	look.tab_strip.label.gap = t.space * 1.25f;
 	look.icon.w = t.font_size.sm + 1;
 	look.title.font_size = t.font_size.sm;
 	look.shown_title.font_size = t.font_size.sm;
