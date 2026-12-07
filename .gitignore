@@ -2,3 +2,5 @@
 /.c3ro/
 /dist/
 .DS_Store
+/docs/handoff/*
+!/docs/handoff/.gitkeep

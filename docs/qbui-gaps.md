@@ -17,6 +17,8 @@ Each entry:
 
 ## Open
 
+## Fixed
+
 ### Editor.look cannot follow theme changes
 
 - Step: 1
@@ -25,6 +27,7 @@ Each entry:
 - Expected: A theme-aware look hook on `kit::Editor` (e.g. a callback `fn TextLook(Theme* t)` analogous to `skin` on headless components) or theme-token defaults so the editor look updates and transitions in lockstep with `cx.theme()`.
 - Smallest code: `src/workspace.c3:35` and `src/workspace.c3:284` (`Workspace.render` rewriting `e.look` and `e.completion_look` from `cx.theme()`, relying on `Workspace` being created before `Editor`).
 - Workaround in qbed: `shortcut:` comments in `src/workspace.c3` (`create_workspace` and `Workspace.render`).
+- Fixed in qbui 61c4bb7: set `editor.look_of` and `editor.completion_look_of` (and `text_field.look_of`) to a `fn TextLook(Theme* theme)`; the component remakes its look from the current theme on each render, so the creation order no longer matters.
 
 ### Modal dialogs leak keys and text to views behind them
 
@@ -34,6 +37,7 @@ Each entry:
 - Expected: While a `PopupSide.COVER` popup is open, `App.key` and `App.text` should not dispatch events to focused elements outside the top cover popup.
 - Smallest code: `src/workspace.c3:309` (`begin_confirmation`) and `test/qbed_test.c3:166` (typing while the close dialog is open).
 - Workaround in qbed: `shortcut:` comment in `src/workspace.c3` (`begin_confirmation` calls `cx.blur()`, and `cancel_pending` calls `cx.focus(self.editor)`).
+- Fixed in qbui 9e3b502: while a covering popup such as a dialog is open, keys and text go to it instead of the focused element behind it; the `cx.blur()` / refocus workaround can go.
 
 ### No public close request for headless tests
 
@@ -43,6 +47,7 @@ Each entry:
 - Expected: A public test driver such as `app.request_close()` that runs the same close-guard path as a `CLOSE` event from the platform.
 - Smallest code: `test/qbed_test.c3:159` (`app.queue(app.window.close_guard)`).
 - Workaround in qbed: `shortcut:` comments in `test/qbed_test.c3` queueing `app.window.close_guard` directly.
+- Fixed in qbui 8dc027c: `app.request_close()` asks to close the current window (or the one given) through its close guard, as the close button does.
 
 ### Editor line numbers are left-aligned in the gutter
 
@@ -52,5 +57,4 @@ Each entry:
 - Expected: Right-aligned line numbers in `kit::Editor`'s gutter (or a horizontal text alignment / gutter alignment option).
 - Smallest code: `qbui_kit` `src/editor.c3:808-812`.
 - Workaround in qbed: none.
-
-## Fixed
+- Fixed in qbui 7c64d9b: the editor right-aligns its line numbers.
