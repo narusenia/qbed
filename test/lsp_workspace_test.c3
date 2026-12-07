@@ -272,6 +272,21 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 			Element* gutter_icon = qbed_lsp_test::find_gutter_icon_on_row(app.root_tree(), line_num, ed.row_height);
 			test::@check(gutter_icon != null, "diagnostic gutter icon not rendered left of line number 4");
 
+			// Clicking the gutter marker focuses the diagnostic line and reports its message.
+			float gx = gutter_icon.rect.x + gutter_icon.rect.w / 2;
+			float gy = gutter_icon.rect.y + gutter_icon.rect.h / 2;
+			app.pointer({ .kind = POINTER_DOWN, .x = gx, .y = gy, .button = qbui::LEFT_BUTTON, .clicks = 1 });
+			app.pointer({ .kind = POINTER_UP, .x = gx, .y = gy, .button = qbui::LEFT_BUTTON });
+			qbed_lsp_test::@step_lsp(&app);
+			qbed::CaretPosition clicked_caret = qbed::caret_position(ws.get(&app)!!.active_editor().get(&app)!!);
+			test::eq(clicked_caret.line, 4);
+			test::@check(ws.get(&app)!!.status.len > 0);
+			test::@check(ws.get(&app)!!.status_error);
+			ws.get(&app)!!.set_status("");
+			ed.set_caret(0);
+			(void)ws.get(&app)!!.active_editor().notify(&app);
+			qbed_lsp_test::@step_lsp(&app);
+
 			Element* bad_line = qbed_lsp_test::find_underlined_line(
 				app.root_tree(),
 				`int x = "bad";`,
