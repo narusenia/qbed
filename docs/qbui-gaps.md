@@ -24,34 +24,37 @@ Parts written in qbed for the kit: `<file>` — what it does, its API, its tests
 
 ## Open
 
+## Fixed
+
 ### App.free joins background tasks before freeing entities
 
 - Step: 5
 - Tried: Reading `Content-Length` framed LSP messages from `ccu-lsp`'s captured stdout pipe (`std::os::process`) with qbui's `Handle.spawn` (one worker task reading one frame at a time and returning it to `Workspace.update`, which handles it and spawns the next read), and shutting down `ccu-lsp` in `Workspace.free()`.
-- Got: `App.free` (`qbui_core` `src/app.c3:181-182`) calls `self.end_tasks()` (joining all running `Handle.spawn` threads) *before* calling `self.entities.free()` (which invokes `Workspace.free()`). When a `Handle.spawn` task is blocked in `Process.read_stdout` waiting for the next LSP message, `app.free()` deadlocks in `task.thread.join()` because the child process is never closed until `Workspace.free()` runs.
+- Got: `App.free` (`qbui_core` `src/app.c3:181-182`) called `self.end_tasks()` (joining all running `Handle.spawn` threads) *before* calling `self.entities.free()` (which invokes `Workspace.free()`). When a `Handle.spawn` task was blocked in `Process.read_stdout` waiting for the next LSP message, `app.free()` deadlocked in `task.thread.join()` because the child process was never closed until `Workspace.free()` ran.
 - Expected: Either a pre-shutdown hook / cancellation signal before `App.end_tasks()` joins tasks, or letting entities stop external resources (such as child processes or sockets) before waiting on their tasks to finish.
-- Smallest code: `qbui_core` `src/app.c3:181-182` (`self.end_tasks(); self.entities.free();`), `src/main.c3:103` (`w.stop_lsp()` after `app.run()`), and `test/lsp_workspace_test.c3:132` (`defer ws.get(&app)!!.stop_lsp();`).
-- Workaround in qbed: `shortcut:` in `src/main.c3:103` and `test/lsp_workspace_test.c3:132` — stops `ccu-lsp` explicitly right after `app.run()` (and before `app.free()` in tests, as well as before `cx.close_window()` in `Workspace.request_close`), so the child closes stdout and unblocks the in-flight `Handle.spawn` reader task before `App.end_tasks()` joins it.
-
-### kit::Editor has no gutter markers
-
-- Step: 5
-- Tried: Showing per-line LSP error/warning/info/hint diagnostic icons with tooltips in `kit::Editor`'s line-number gutter.
-- Got: `Editor.render` (`qbui_kit` `src/editor.c3:838-846`) renders only the right-aligned line number in a fixed `gutter`-wide box with `self.look.muted`, offering no gutter decoration callback, marker slot, or per-line click/hover hook.
-- Expected: A gutter marker/decoration hook on `kit::Editor` (e.g. a per-row callback or line-marker table with severity color/icon and tooltip/click handler) drawn alongside line numbers inside the editor's own scroll list.
-- Smallest code: `qbui_kit` `src/editor.c3:838-846` and `src/lsp_session.c3:738` (`render_diagnostic_gutter`).
-- Workaround in qbed: `shortcut:` in `src/lsp_session.c3:738` — renders an external 18 px clipped `render_diagnostic_gutter` column beside `cx.view(active.editor)`, positioning each visible line's Lucide icon + `kit::@tooltip` from `ed.text_top + ed.rows.top(row) - ed.scroll.y`.
+- Smallest code: `qbui_core` `src/app.c3:181-182`, `src/lsp_session.c3` (`Workspace.stop`).
+- Workaround in qbed: removed (`shortcut:` calls to `stop_lsp` in `src/main.c3` and `test/lsp_workspace_test.c3` deleted, plus close-time `stop_lsp` calls in `src/workspace.c3`; `Workspace.stop` now stops `ccu-lsp`).
+- Fixed in qbui d9a45c1: `App.free` calls every live entity's `fn void T.stop(&self)` via `entities.stop_all()` before `end_tasks()` joins background tasks.
 
 ### TextRun lacks underline_color and wavy underline style
 
 - Step: 5
 - Tried: Drawing red/amber diagnostic underlines under erroneous C3 tokens while keeping tree-sitter syntax foreground colors intact.
-- Got: `qbui::TextRun` (`qbui_core` `src/text.c3:223-228, 484-487`) only has `bool underline`, which draws a straight line in `run.color` (the token's foreground color), with no separate `Color underline_color` and no wavy/squiggly underline style.
+- Got: `qbui::TextRun` (`qbui_core` `src/text.c3:223-228, 484-487`) only had `bool underline`, which drew a straight line in `run.color` (the token's foreground color), with no separate `Color underline_color` and no wavy/squiggly underline style.
 - Expected: An independent `Color underline_color` (defaulting to `run.color` when zero) and optional underline style (straight / wavy) on `TextRun`.
-- Smallest code: `qbui_core` `src/text.c3:223-228, 484-487` and `src/lsp_session.c3:792` (`overlay_diagnostic_runs`).
-- Workaround in qbed: `shortcut:` in `src/lsp_session.c3:792` — splits syntax `TextRun`s over diagnostic byte ranges, setting `run.underline = true` and a severity-tinted `run.background` so errors remain clearly marked without overwriting syntax foreground colors.
+- Smallest code: `qbui_core` `src/text.c3:225-229, 485-509` and `src/lsp_session.c3` (`overlay_diagnostic_runs`, `apply_span_to_runs`).
+- Workaround in qbed: removed (background tint workaround and `diagnostic_tint` deleted; `apply_span_to_runs` now sets `wavy = true` and `underline_color`).
+- Fixed in qbui f45c35a: `TextRun` now has `bool wavy` and `Color underline_color` (defaulting to `run.color` / element text color when zero).
 
-## Fixed
+### kit::Editor has no gutter markers
+
+- Step: 5
+- Tried: Showing per-line LSP error/warning/info/hint diagnostic icons with tooltips in `kit::Editor`'s line-number gutter.
+- Got: `Editor.render` (`qbui_kit` `src/editor.c3:838-846`) rendered only the right-aligned line number in a fixed `gutter`-wide box with `self.look.muted`, offering no gutter decoration callback, marker slot, or per-line click/hover hook.
+- Expected: A gutter marker/decoration hook on `kit::Editor` (e.g. a per-row callback or line-marker table with severity color/icon and tooltip/click handler) drawn alongside line numbers inside the editor's own scroll list.
+- Smallest code: `qbui_kit` `src/editor.c3:54, 107-109, 951-955` and `src/lsp_session.c3` (`workspace_editor_marker`).
+- Workaround in qbed: removed (external `render_diagnostic_gutter` column deleted; tabs now set `editor.marker`, `editor.marker_data`, and `editor.marker_width`).
+- Fixed in qbui dcdd886: `kit::Editor` now exposes `marker` (`fn void(void* data, Cx* cx, sz row)`), `marker_data`, and `marker_width`, drawing a column left of the line numbers inside each editor row.
 
 ### kit::Editor has no pointer-hover or hover popup API
 
