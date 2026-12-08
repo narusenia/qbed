@@ -128,10 +128,10 @@ fn int main(String[] args) {
 		if (app.fonts.loaded && pref_tab_width > 0) app.set_tab_stop(mono, (float)pref_tab_width);
 
 		String startup_root = target.root_dir;
-		if (!has_cli && cfg_dir.len) {
+		if (cfg_dir.len) {
 			String sp = session_file_path(tmem, cfg_dir) ?? "";
 			if (sp.len && load_session_file(&saved_session, sp)) {
-				if (saved_session.root_dir.len && file::is_dir(saved_session.root_dir)) {
+				if (!has_cli && saved_session.root_dir.len && file::is_dir(saved_session.root_dir)) {
 					startup_root = saved_session.root_dir;
 				}
 			}
@@ -151,6 +151,7 @@ fn int main(String[] args) {
 			enable_git: startup_root.len > 0
 		);
 		Workspace* w = ws.get(&app)!!;
+		w.load_recent_history(&saved_session);
 		app.follow_system_theme(w.settings.light_theme, w.settings.dark_theme);
 		WindowOptions opts = {
 			.title = window_title(target.path, tmem, startup_root),

@@ -16,6 +16,7 @@ enum CommandId : (String key_name) {
 	RELOAD_FILE { "reload_file" },
 	OPEN_FILE { "open_file" },
 	OPEN_FOLDER { "open_folder" },
+	OPEN_RECENT { "open_recent" },
 	QUICK_OPEN_FILE { "quick_open_file" },
 	SAVE { "save" },
 	SAVE_AS { "save_as" },
@@ -126,6 +127,7 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 	{ RELOAD_FILE, FILE, "Reload from Disk", "File: Reload File from Disk", "", true, false, false },
 	{ OPEN_FILE, FILE, "Open…", "File: Open…", "primary+o", false, false, false },
 	{ OPEN_FOLDER, FILE, "Open Folder…", "File: Open Folder…", "primary+shift+o", false, false, false },
+	{ OPEN_RECENT, FILE, "Open Recent…", "File: Open Recent…", "", false, false, false },
 	{ QUICK_OPEN_FILE, FILE, "Quick Open File…", "File: Quick Open File…", "primary+p", false, false, false },
 	{ SAVE, FILE, "Save", "File: Save", "primary+s", true, false, true },
 	{ SAVE_AS, FILE, "Save As…", "File: Save As…", "primary+shift+s", true, false, false },
@@ -299,6 +301,7 @@ fn Icon command_icon(CommandId id) {
 		case RELOAD_FILE: return qbui::icon(Lucide.REFRESH_CW);
 		case OPEN_FILE: return qbui::icon(Lucide.FOLDER_OPEN);
 		case OPEN_FOLDER: return qbui::icon(Lucide.FOLDER);
+		case OPEN_RECENT: return qbui::icon(Lucide.CLOCK);
 		case QUICK_OPEN_FILE: return qbui::icon(Lucide.SEARCH);
 		case SAVE:
 		case SAVE_AS:

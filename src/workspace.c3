@@ -22,6 +22,7 @@ enum PaletteMode {
 	WORKSPACE_SYMBOLS, // Cmd/Ctrl+T: symbols across all workspace source files
 	DEFINITIONS, // multi-location LSP Go to Definition picker
 	CODE_ACTIONS, // Cmd/Ctrl+.: LSP Quick Fix / Code Actions picker
+	RECENT, // File: Open Recent folders and files picker
 }
 
 <* One-based line and character column of a caret in the editor. *>
@@ -116,6 +117,9 @@ struct Workspace {
 	List{WorkspaceSymbol} palette_workspace_symbols; // parallels items shown in WORKSPACE_SYMBOLS mode
 	List{lsp::Location} palette_definitions; // parallels items shown in DEFINITIONS mode
 	List{lsp::CodeAction} palette_code_actions; // parallels items shown in CODE_ACTIONS mode
+	List{RecentEntry} palette_recent; // parallels items shown in RECENT mode
+	List{String} recent_folders; // MRU heap-owned folder paths persisted in session.json
+	List{String} recent_files; // MRU heap-owned file paths persisted in session.json
 	NavHistory nav; // back/forward cursor navigation history
 	Scroll problems_scroll; // vertical scroll for the Problems panel
 	Scroll output_scroll; // vertical scroll for the Output panel
@@ -213,6 +217,9 @@ fn entity::Handle{Workspace} create_workspace(
 	ws.palette_workspace_symbols.init(mem);
 	ws.palette_definitions.init(mem);
 	ws.palette_code_actions.init(mem);
+	ws.palette_recent.init(mem);
+	ws.recent_folders.init(mem);
+	ws.recent_files.init(mem);
 	ws.nav.init();
 	ws.tasks.init(enable_git);
 	ws.search.matches.init(mem);
@@ -240,12 +247,16 @@ fn entity::Handle{Workspace} create_workspace(
 		if (warnings.len() && ws.status.len) replace_string(&ws.startup_settings_warning, ws.status);
 	}
 
-	if (root_dir.len) replace_string(&ws.root_dir, root_dir);
+	if (root_dir.len) {
+		replace_string(&ws.root_dir, root_dir);
+		record_recent_path(&ws.recent_folders, root_dir);
+	}
 	if (path.len || text.len || !root_dir.len) {
 		Tab initial = make_tab(&ws, app, path, text);
 		open_tab_in_dock(&dock, &initial);
 		ws.tabs.push(initial);
 		ws.active = 0;
+		if (path.len) record_recent_path(&ws.recent_files, path);
 	}
 	load_dock_layout(&dock, layout_json);
 	ws.dock = entity::create(app, dock);
@@ -304,6 +315,12 @@ fn void Workspace.free(&self) {
 	self.palette_definitions.free();
 	clear_code_actions(&self.palette_code_actions);
 	self.palette_code_actions.free();
+	clear_recent_entries(&self.palette_recent);
+	self.palette_recent.free();
+	foreach (s : self.recent_folders) if (s.ptr) s.free(mem);
+	self.recent_folders.free();
+	foreach (s : self.recent_files) if (s.ptr) s.free(mem);
+	self.recent_files.free();
 	self.nav.free();
 	self.output.free();
 	foreach (s : self.output_lines) {
@@ -438,6 +455,7 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 				if (panel >= 0) d.activate(panel);
 			};
 			sync_tree_active(self, cx);
+			record_recent_path(&self.recent_files, target);
 			self.set_status("");
 			cx.focus(self.tabs[existing].editor);
 			return true;
@@ -521,6 +539,7 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 			self.active = self.tabs.len() - 1;
 		}
 		lsp_tab_opened(self, cx, &self.tabs[self.active]);
+		record_recent_path(&self.recent_files, target);
 		sync_tree_active(self, cx);
 		schedule_git_refresh(self, cx);
 		self.set_status("");
@@ -625,6 +644,7 @@ fn bool Workspace.open_folder(&self, Cx* cx, String dir) {
 			return false;
 		}
 		replace_string(&self.root_dir, target);
+		record_recent_path(&self.recent_folders, target);
 		sync_workspace_watch(self, cx);
 		schedule_git_refresh(self, cx);
 		lsp_restart_for_root(self, cx);
@@ -998,6 +1018,18 @@ fn void Workspace.palette_confirmed(&self, Cx* cx) {
 	}
 	if (mode == CODE_ACTIONS && chosen < self.palette_code_actions.len()) {
 		self.apply_chosen_code_action(cx, chosen);
+		return;
+	}
+	if (mode == RECENT && chosen < self.palette_recent.len()) {
+		RecentEntry entry = self.palette_recent[chosen];
+		@pool() {
+			String target = entry.path.tcopy();
+			if (entry.is_dir) {
+				(void)self.open_folder(cx, target);
+			} else {
+				(void)self.open_file(cx, target);
+			}
+		};
 	}
 }
 
@@ -1019,6 +1051,7 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case RELOAD_FILE: self.reload_active_file(cx);
 		case OPEN_FILE: self.open(cx);
 		case OPEN_FOLDER: self.choose_folder(cx);
+		case OPEN_RECENT: self.open_recent_picker(cx);
 		case QUICK_OPEN_FILE: self.open_file_search(cx);
 		case SAVE: self.save(cx);
 		case SAVE_AS: self.save_as(cx);

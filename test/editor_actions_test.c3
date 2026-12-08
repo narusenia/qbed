@@ -427,3 +427,68 @@ fn void insert_line_below_above_case_transforms_and_indent_guides_work() @test {
 		test::eq(parsed.show_indent_guides, false);
 	};
 }
+
+fn void recent_folders_and_files_persist_and_open_from_recent_picker() @test {
+	@pool() {
+		path::Path root_a = qbed_test_util::unique_temp_dir("qbed_recent_a");
+		path::Path root_b = qbed_test_util::unique_temp_dir("qbed_recent_b");
+		path::mkdir(root_a, recursive: true)!!;
+		path::mkdir(root_b, recursive: true)!!;
+		defer {
+			(void)path::rmtree(root_a);
+			(void)path::rmtree(root_b);
+		}
+
+		String file_a = ((String)root_a.tappend("alpha.c3")!!).tcopy();
+		String file_b = ((String)root_b.tappend("beta.c3")!!).tcopy();
+		file::save(file_a, "fn void alpha() {}\n")!!;
+		file::save(file_b, "fn void beta() {}\n")!!;
+		String sess_path = ((String)root_a.tappend("session.json")!!).tcopy();
+
+		App app;
+		WorkspaceHandle ws = @open_actions_ws(&app, file_a, "fn void alpha() {}\n");
+		defer app.free();
+
+		// Open folder A, then folder B and file B, then save session.json.
+		ws.@update(&app ; cx, w) {
+			test::@check(w.open_folder(cx, (String)root_a));
+			test::@check(w.open_folder(cx, (String)root_b));
+			test::@check(w.open_file(cx, file_b));
+		};
+		app.step();
+		test::@check(qbed::save_workspace_session(ws.get(&app)!!, &app, sess_path));
+
+		// Reload session.json and verify MRU order for both folders and files.
+		qbed::SessionData loaded;
+		loaded.init();
+		defer loaded.free();
+		test::@check(qbed::load_session_file(&loaded, sess_path));
+		test::eq(loaded.recent_folders.len(), (sz)2);
+		test::@check(loaded.recent_folders[0].ends_with(qbed::file_name((String)root_b)));
+		test::@check(loaded.recent_folders[1].ends_with(qbed::file_name((String)root_a)));
+		test::eq(loaded.recent_files.len(), (sz)2);
+		test::@check(loaded.recent_files[0].ends_with("beta.c3"));
+		test::@check(loaded.recent_files[1].ends_with("alpha.c3"));
+
+		// Open a fresh workspace seeded from `loaded`, open the Recent picker, and pick `alpha.c3`.
+		App app2;
+		WorkspaceHandle ws2 = @open_actions_ws(&app2, "", "");
+		defer app2.free();
+		ws2.get(&app2)!!.load_recent_history(&loaded);
+
+		ws2.@update(&app2 ; cx, w) {
+			w.open_recent_picker(cx);
+		};
+		app2.step();
+		test::eq(ws2.get(&app2)!!.palette_mode, qbed::PaletteMode.RECENT);
+		test::eq(ws2.get(&app2)!!.palette_recent.len(), (sz)4);
+
+		// Filter to "alpha" and confirm.
+		app2.type_text("alpha");
+		app2.step();
+		app2.press("enter");
+		app2.step();
+		test::@check(ws2.get(&app2)!!.active_path().ends_with("alpha.c3"));
+		test::eq(ws2.get(&app2)!!.palette.get(&app2)!!.open, false);
+	};
+}
