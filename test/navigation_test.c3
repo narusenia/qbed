@@ -27,7 +27,7 @@ macro WorkspaceHandle @open_nav_ws(App* app, String path = "", String text = "",
 }
 
 module qbed_nav_test @test;
-import qbui::kit::lsp, qbed, qbed::syntax, qbui, qbui::entity, qbui::kit, std::collections::list, std::io::file, std::io::path;
+import qbui::kit::lsp, qbed, qbed::syntax, qbed_test_util, qbui, qbui::entity, qbui::kit, std::collections::list, std::io::file, std::io::path;
 
 fn void tree_sitter_symbol_extractor_finds_c3_markdown_json_and_toml_symbols() {
 	syntax::SyntaxEngine engine;
@@ -100,7 +100,7 @@ fn void tree_sitter_symbol_extractor_finds_c3_markdown_json_and_toml_symbols() {
 
 fn void symbol_picker_breadcrumbs_and_back_forward_navigation_work() {
 	@pool() {
-		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step11_nav")!!;
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step11_nav");
 		if (path::exists(root)) (void)path::rmtree(root);
 		path::mkdir(root, recursive: true)!!;
 		defer (void)path::rmtree(root);
@@ -151,7 +151,7 @@ fn void symbol_picker_breadcrumbs_and_back_forward_navigation_work() {
 
 fn void multiple_definition_locations_open_definition_picker_and_jump() {
 	@pool() {
-		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step11_multidef")!!;
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step11_multidef");
 		if (path::exists(root)) (void)path::rmtree(root);
 		path::mkdir(root, recursive: true)!!;
 		defer (void)path::rmtree(root);

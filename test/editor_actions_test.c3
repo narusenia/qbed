@@ -54,7 +54,7 @@ fn bool has_bg_at(TextRun[] runs, sz offset) {
 }
 
 module qbed_actions_test @test;
-import qbed, qbui, qbui::entity, qbui::kit, std::collections::list, std::io::file, std::io::path;
+import qbed, qbed_test_util, qbui, qbui::entity, qbui::kit, std::collections::list, std::io::file, std::io::path;
 
 fn void whitespace_overlay_highlights_tabs_trailing_spaces_and_all_spaces() {
 	qbed::Settings settings;
@@ -194,7 +194,7 @@ fn void code_editing_actions_comment_move_duplicate_indent_multicaret_and_trim()
 
 fn void editor_settings_json_session_persistence_and_multi_file_cli_work() {
 	@pool() {
-		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step10_settings_session")!!;
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step10_settings_session");
 		if (path::exists(root)) (void)path::rmtree(root);
 		path::Path cfg = root.tappend("cfg")!!;
 		path::mkdir(cfg, recursive: true)!!;

@@ -72,7 +72,7 @@ fn void click_tree_item(App* app, String label) {
 }
 
 module qbed_test @test;
-import qbed, qbui, qbui::kit, qbui::entity, std::io::file, std::io::path, std::time;
+import qbed, qbed_test_util, qbui, qbui::kit, qbui::entity, std::io::file, std::io::path, std::time;
 
 fn void path_and_title_helpers_format_names_and_directories() {
 	test::eq(qbed::file_name(""), "untitled");
@@ -135,7 +135,9 @@ fn void primary_s_saves_the_file_and_clears_modified_state() {
 	App app;
 	defer app.free();
 	@pool() {
-		path::Path dir = path::temp_directory(tmem)!!;
+		path::Path dir = qbed_test_util::unique_temp_dir("qbed_step2_save");
+		path::mkdir(dir, recursive: true)!!;
+		defer (void)path::rmtree(dir);
 		path::Path tmp = dir.tappend("qbed_step2_save_test.txt")!!;
 		String file_path = tmp;
 		file::save(file_path, "before\n")!!;
@@ -207,7 +209,9 @@ fn void close_dialog_save_writes_file_and_closes_window() {
 	App app;
 	defer app.free();
 	@pool() {
-		path::Path dir = path::temp_directory(tmem)!!;
+		path::Path dir = qbed_test_util::unique_temp_dir("qbed_step2_close_save");
+		path::mkdir(dir, recursive: true)!!;
+		defer (void)path::rmtree(dir);
 		path::Path tmp = dir.tappend("qbed_step2_close_save.txt")!!;
 		String file_path = tmp;
 		file::save(file_path, "orig")!!;
@@ -229,7 +233,9 @@ fn void close_dialog_discard_closes_without_saving() {
 	App app;
 	defer app.free();
 	@pool() {
-		path::Path dir = path::temp_directory(tmem)!!;
+		path::Path dir = qbed_test_util::unique_temp_dir("qbed_step2_close_discard");
+		path::mkdir(dir, recursive: true)!!;
+		defer (void)path::rmtree(dir);
 		path::Path tmp = dir.tappend("qbed_step2_close_discard.txt")!!;
 		String file_path = tmp;
 		file::save(file_path, "keep")!!;
@@ -264,7 +270,9 @@ fn void open_file_reuses_empty_tab_deduplicates_and_reports_errors() {
 	App app;
 	defer app.free();
 	@pool() {
-		path::Path dir = path::temp_directory(tmem)!!;
+		path::Path dir = qbed_test_util::unique_temp_dir("qbed_step2_open");
+		path::mkdir(dir, recursive: true)!!;
+		defer (void)path::rmtree(dir);
 		path::Path a = dir.tappend("qbed_step2_open_a.txt")!!;
 		path::Path b = dir.tappend("qbed_step2_open_b.txt")!!;
 		path::Path bin = dir.tappend("qbed_step2_open_bin.dat")!!;
@@ -327,7 +335,9 @@ fn void cli_loader_handles_empty_args_directories_and_files() {
 		test::eq(empty.path, "");
 		test::eq(empty.text, "");
 
-		path::Path dir = path::temp_directory(tmem)!!;
+		path::Path dir = qbed_test_util::unique_temp_dir("qbed_step2_cli");
+		path::mkdir(dir, recursive: true)!!;
+		defer (void)path::rmtree(dir);
 		qbed::StartupTarget folder = qbed::load_startup_target(tmem, { "qbed", dir })!!;
 		test::eq(folder.root_dir, (String)dir);
 		test::eq(folder.path, "");
@@ -357,10 +367,10 @@ fn void loading_editor_font_succeeds_or_falls_back_cleanly() {
 
 fn void workspace_folder_opens_sidebar_folds_tree_and_moves_between_tabs() {
 	@pool() {
-		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step2_workspace_dir")!!;
-		if (path::exists(root)) (void)path::rmtree(root);
+		path::Path sandbox = qbed_test_util::unique_temp_dir("qbed_step2_ws");
+		path::Path root = sandbox.tappend("qbed_step2_workspace_dir")!!;
 		path::mkdir(root.tappend("src")!!, recursive: true)!!;
-		defer (void)path::rmtree(root);
+		defer (void)path::rmtree(sandbox);
 
 		file::save(root.tappend("README.md")!!, "# demo\n")!!;
 		file::save(root.tappend("src", "a.c3")!!, "fn void a() {}\n")!!;
@@ -416,7 +426,7 @@ fn void workspace_folder_opens_sidebar_folds_tree_and_moves_between_tabs() {
 
 fn void tab_close_button_closes_clean_tab_and_confirms_modified_tab() {
 	@pool() {
-		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step2_tab_close")!!;
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step2_tab_close");
 		if (path::exists(root)) (void)path::rmtree(root);
 		path::mkdir(root, recursive: true)!!;
 		defer (void)path::rmtree(root);
@@ -467,7 +477,7 @@ fn void tab_close_button_closes_clean_tab_and_confirms_modified_tab() {
 
 fn void closing_window_with_multiple_modified_tabs_prompts_for_each() {
 	@pool() {
-		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step2_multi_close")!!;
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step2_multi_close");
 		if (path::exists(root)) (void)path::rmtree(root);
 		path::mkdir(root, recursive: true)!!;
 		defer (void)path::rmtree(root);
@@ -569,7 +579,7 @@ fn void many_open_tabs_scroll_horizontally_in_tab_bar() {
 
 fn void middle_clicking_a_tab_closes_it_and_duplicate_names_show_parent_hint() {
 	@pool() {
-		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step2_dup_tabs")!!;
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step2_dup_tabs");
 		if (path::exists(root)) (void)path::rmtree(root);
 		path::mkdir(root.tappend("alpha")!!, recursive: true)!!;
 		path::mkdir(root.tappend("beta")!!, recursive: true)!!;
@@ -604,10 +614,10 @@ fn void middle_clicking_a_tab_closes_it_and_duplicate_names_show_parent_hint() {
 
 fn void workspace_title_bar_shows_folder_and_file_and_open_folder_loads_sidebar() {
 	@pool() {
-		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step2_open_folder")!!;
-		if (path::exists(root)) (void)path::rmtree(root);
+		path::Path sandbox = qbed_test_util::unique_temp_dir("qbed_step2_of");
+		path::Path root = sandbox.tappend("qbed_step2_open_folder")!!;
 		path::mkdir(root, recursive: true)!!;
-		defer (void)path::rmtree(root);
+		defer (void)path::rmtree(sandbox);
 
 		path::Path note = root.tappend("note.txt")!!;
 		file::save(note, "hello")!!;
@@ -673,7 +683,9 @@ fn void workspace_commands_can_be_run_from_the_command_palette() {
 	App app;
 	defer app.free();
 	@pool() {
-		path::Path dir = path::temp_directory(tmem)!!;
+		path::Path dir = qbed_test_util::unique_temp_dir("qbed_step3_palette");
+		path::mkdir(dir, recursive: true)!!;
+		defer (void)path::rmtree(dir);
 		path::Path tmp = dir.tappend("qbed_step3_palette_save.txt")!!;
 		String file_path = tmp;
 		file::save(file_path, "alpha")!!;
@@ -776,7 +788,7 @@ fn void workspace_commands_can_be_run_from_the_command_palette() {
 
 fn void file_search_walks_workspace_skips_git_and_build_and_opens_fuzzy_match() {
 	@pool() {
-		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step3_file_search")!!;
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step3_file_search");
 		if (path::exists(root)) (void)path::rmtree(root);
 		path::mkdir(root.tappend(".git")!!, recursive: true)!!;
 		path::mkdir(root.tappend("build")!!, recursive: true)!!;
@@ -827,8 +839,10 @@ fn void palette_supports_mode_switching_and_select_all_inside_search_input() {
 	defer app.free();
 	WorkspaceHandle ws = @open_workspace(&app, path: "notes.txt", text: "keep me");
 
-	// Open command palette, type wrong query, press primary+a to replace query without touching the editor
-	app.press("primary+shift+p");
+	// Open file search, type wrong query, press primary+a to replace query without touching the editor
+	app.press("primary+p");
+	test::@check(ws.get(&app)!!.palette.get(&app)!!.open);
+	test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.FILES);
 	app.type_text("wrong");
 	app.press("primary+a");
 	app.type_text("wrap");
@@ -837,10 +851,18 @@ fn void palette_supports_mode_switching_and_select_all_inside_search_input() {
 		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "keep me");
 	};
 
-	// Press primary+p while command palette is open to switch straight into file search
-	app.press("primary+p");
+	// Press primary+shift+p while file search is open to switch straight into the command palette
+	app.press("primary+shift+p");
 	test::@check(ws.get(&app)!!.palette.get(&app)!!.open);
-	test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.FILES);
+	test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.COMMANDS);
+
+	// shortcut: qbui gap kit::CommandPalette binds ctrl+p to step(-1), remove when qbui has it
+	// On Linux and Windows primary+p is ctrl+p, which CommandPalette consumes to move selection up.
+	$if env::DARWIN:
+		app.press("primary+p");
+		test::@check(ws.get(&app)!!.palette.get(&app)!!.open);
+		test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.FILES);
+	$endif
 
 	// Escape dismisses and returns focus to the editor
 	app.press("escape");

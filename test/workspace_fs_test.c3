@@ -27,11 +27,11 @@ macro WorkspaceHandle @open_fs_ws(App* app, String path = "", String text = "", 
 }
 
 module qbed_fs_test @test;
-import qbed, qbui, qbui::entity, qbui::kit, std::io::file, std::io::path;
+import qbed, qbed_test_util, qbui, qbui::entity, qbui::kit, std::io::file, std::io::path;
 
 fn void external_disk_changes_reload_clean_tabs_and_flag_dirty_conflicts() {
 	@pool() {
-		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step9_ext_watch")!!;
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step9_ext_watch");
 		if (path::exists(root)) (void)path::rmtree(root);
 		path::mkdir(root, recursive: true)!!;
 		defer (void)path::rmtree(root);
@@ -100,7 +100,7 @@ fn void external_disk_changes_reload_clean_tabs_and_flag_dirty_conflicts() {
 
 fn void file_tree_operations_create_rename_delete_and_preserve_expanded_folders() {
 	@pool() {
-		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step9_tree_ops")!!;
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step9_tree_ops");
 		if (path::exists(root)) (void)path::rmtree(root);
 		path::mkdir(root.tappend("src")!!, recursive: true)!!;
 		defer (void)path::rmtree(root);

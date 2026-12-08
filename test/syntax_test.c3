@@ -89,7 +89,7 @@ fn void verify_source_file_highlights(
 }
 
 module qbed_syntax_test @test;
-import qbed, qbed::syntax, qbui, qbui::kit, qbui::entity, std::collections::list, std::io::file, std::io::path, std::time;
+import qbed, qbed::syntax, qbed_test_util, qbui, qbui::kit, qbui::entity, std::collections::list, std::io::file, std::io::path, std::time;
 
 fn void language_detection_recognizes_c3_markdown_json_toml_and_c3ro_lock() {
 	test::eq(syntax::language_for_path("src/main.c3"), syntax::Language.C3);
@@ -389,9 +389,11 @@ fn void scrolled_editor_and_multiple_tabs_keep_accurate_syntax_highlighting() {
 
 	// open a second tab (JSON) and switch themes so both tabs re-render in the same frame
 	@pool() {
-		path::Path tmp = path::temp_directory(tmem)!!.tappend("qbed_step4_multi.json")!!;
+		path::Path dir = qbed_test_util::unique_temp_dir("qbed_step4_multi");
+		path::mkdir(dir, recursive: true)!!;
+		defer (void)path::rmtree(dir);
+		path::Path tmp = dir.tappend("qbed_step4_multi.json")!!;
 		file::save(tmp, "{\n  \"key\": 123\n}\n")!!;
-		defer (void)file::delete(tmp);
 
 		ws.@update(&app ; cx, w) {
 			test::@check(w.open_file(cx, tmp));
@@ -416,8 +418,10 @@ fn void saving_untitled_tab_with_extension_enables_syntax_highlighting() {
 	test::eq(ws.get(&app)!!.active_tab().syntax.tree.language, syntax::Language.PLAIN);
 
 	@pool() {
-		path::Path tmp = path::temp_directory(tmem)!!.tappend("qbed_step4_save_as.toml")!!;
-		defer (void)file::delete(tmp);
+		path::Path dir = qbed_test_util::unique_temp_dir("qbed_step4_save_as");
+		path::mkdir(dir, recursive: true)!!;
+		defer (void)path::rmtree(dir);
+		path::Path tmp = dir.tappend("qbed_step4_save_as.toml")!!;
 		ws.@update(&app ; cx, w) {
 			test::@check(w.save_to(cx, tmp));
 		};

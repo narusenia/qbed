@@ -27,7 +27,7 @@ fn bool has_bg_run_at(TextRun[] runs, sz offset) {
 }
 
 module qbed_ux_test @test;
-import qbed, qbui, qbui::entity, qbui::kit, std::io::file, std::io::path, std::time;
+import qbed, qbed_test_util, qbui, qbui::entity, qbui::kit, std::io::file, std::io::path, std::time;
 
 fn void completion_popup_look_and_detail_formatting_stay_compact() {
 	Theme dark = qbed::DARK_THEME;
@@ -190,7 +190,7 @@ fn void context_menu_shows_compact_zed_layout_with_formatted_shortcuts() {
 
 fn void toasts_report_saves_and_settings_errors_with_output_action() {
 	@pool() {
-		path::Path dir = path::temp_directory(tmem)!!.tappend("qbed_step8_toasts")!!;
+		path::Path dir = qbed_test_util::unique_temp_dir("qbed_step8_toasts");
 		if (path::exists(dir)) (void)path::rmtree(dir);
 		path::mkdir(dir, recursive: true)!!;
 		defer (void)path::rmtree(dir);
@@ -250,7 +250,7 @@ fn void toasts_report_saves_and_settings_errors_with_output_action() {
 
 fn void headless_skins_render_compact_title_bar_file_tree_and_command_palette() {
 	@pool() {
-		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step8_headless_skins")!!;
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step8_headless_skins");
 		if (path::exists(root)) (void)path::rmtree(root);
 		path::mkdir(root, recursive: true)!!;
 		defer (void)path::rmtree(root);

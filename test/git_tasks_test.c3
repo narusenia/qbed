@@ -27,7 +27,7 @@ macro WorkspaceHandle @open_gt_ws(App* app, String path = "", String text = "", 
 }
 
 module qbed_git_tasks_test @test;
-import qbui::kit::lsp, qbed, qbui, qbui::entity, qbui::kit, std::collections::list, std::io::file, std::io::path;
+import qbui::kit::lsp, qbed, qbed_test_util, qbui, qbui::entity, qbui::kit, std::collections::list, std::io::file, std::io::path;
 
 fn void unified_diff_and_output_location_parsers_handle_hunks_and_paths() {
 	List{qbed::GitLineMark} marks;
@@ -63,7 +63,7 @@ fn void unified_diff_and_output_location_parsers_handle_hunks_and_paths() {
 
 fn void output_panel_jumps_on_clickable_lines_and_clears_cleanly() {
 	@pool() {
-		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step12_output_jump")!!;
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step12_output_jump");
 		if (path::exists(root)) (void)path::rmtree(root);
 		path::mkdir(root.tappend("src")!!, recursive: true)!!;
 		defer (void)path::rmtree(root);
@@ -98,7 +98,7 @@ fn void output_panel_jumps_on_clickable_lines_and_clears_cleanly() {
 
 fn void problems_filters_and_tab_qol_commands_work() {
 	@pool() {
-		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step12_qol")!!;
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step12_qol");
 		if (path::exists(root)) (void)path::rmtree(root);
 		path::mkdir(root, recursive: true)!!;
 		defer (void)path::rmtree(root);

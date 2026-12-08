@@ -65,7 +65,7 @@ fn Element* find_status_bar_icon_at_x(Element* e, float min_x, float max_x, floa
 }
 
 module qbed_dock_test @test;
-import qbui::kit::lsp, qbed, qbui, qbui::entity, qbui::kit, qbui::kit::headless, std::io::file, std::io::path;
+import qbui::kit::lsp, qbed, qbed_test_util, qbui, qbui::entity, qbui::kit, qbui::kit::headless, std::io::file, std::io::path;
 
 fn void default_dock_layout_places_files_center_editor_and_hidden_bottom_panels() {
 	kit::Dock d = qbed::make_dock();
@@ -112,7 +112,7 @@ fn void default_dock_layout_places_files_center_editor_and_hidden_bottom_panels(
 
 fn void dragging_a_dock_tab_rearranges_panels_and_persists_across_launches() {
 	@pool() {
-		path::Path dir = path::temp_directory(tmem)!!.tappend("qbed_step6b_layout_persist")!!;
+		path::Path dir = qbed_test_util::unique_temp_dir("qbed_step6b_layout_persist");
 		if (path::exists(dir)) (void)path::rmtree(dir);
 		defer (void)path::rmtree(dir);
 		path::Path layout_path = dir.tappend("layout.json")!!;
@@ -319,7 +319,7 @@ fn void center_editor_rejects_middle_drop_and_cannot_be_hidden() {
 
 fn void dragging_a_document_tab_splits_editors_and_closing_last_shows_empty_view() {
 	@pool() {
-		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step8_dock_docs")!!;
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step8_dock_docs");
 		if (path::exists(root)) (void)path::rmtree(root);
 		path::mkdir(root, recursive: true)!!;
 		defer (void)path::rmtree(root);
@@ -394,7 +394,7 @@ fn void dragging_a_document_tab_splits_editors_and_closing_last_shows_empty_view
 
 fn void dock_on_change_syncs_active_tab_tree_and_focus_on_click_and_reset_keeps_active() {
 	@pool() {
-		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step10_dock_on_change")!!;
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step10_dock_on_change");
 		if (path::exists(root)) (void)path::rmtree(root);
 		path::mkdir(root, recursive: true)!!;
 		defer (void)path::rmtree(root);

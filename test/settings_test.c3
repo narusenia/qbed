@@ -1,7 +1,9 @@
 module qbed_settings_test;
-import qbed, qbui, qbui::entity, qbui::kit, std::time;
+import qbed, qbed_test_util, qbui, qbui::entity, qbui::kit, std::io::file, std::io::path, std::thread, std::time;
 
 alias WorkspaceHandle = entity::Handle{qbed::Workspace};
+
+const Duration WATCH_WAIT_DEADLINE = 8_000 * time::MS;
 
 const String[*] SETTINGS_TEST_FONTS = {
 	"Menlo",
@@ -49,8 +51,162 @@ fn Color run_color_at(TextRun[] runs, sz offset) {
 	return { };
 }
 
+// Run the live file-watching settings test inside a helper so `defer app.free()` always stops and joins the
+// watcher thread before the `@test` function asserts on the returned error string.
+fn String run_settings_watch_scenario() {
+	@pool() {
+		path::Path cfg = qbed_test_util::unique_temp_dir("qbed_step7_settings_live");
+		if (path::exists(cfg)) (void)path::rmtree(cfg);
+		path::mkdir(cfg, recursive: true)!!;
+		defer (void)path::rmtree(cfg);
+
+		path::Path themes_path = cfg.tappend(qbed::THEMES_FILE_NAME)!!;
+		path::Path keymap_path = cfg.tappend(qbed::KEYMAP_FILE_NAME)!!;
+
+		file::save(
+			themes_path,
+			`{
+				"dark": {
+					"background": "#111318",
+					"primary": "#e06c75",
+					"syntax": { "keyword": "#ff79c6" }
+				}
+			}`
+		)!!;
+		file::save(
+			keymap_path,
+			`{
+				"commands": {
+					"toggle_sidebar": "primary+l",
+					"undo": "primary+u"
+				},
+				"editor": {
+					"alt+d": "delete_word_right"
+				}
+			}`
+		)!!;
+
+		App app;
+		defer app.free();
+		WorkspaceHandle ws = @open_settings_ws(
+			&app,
+			(String)cfg,
+			path: "demo.c3",
+			text: "fn void main() {}\n",
+			watch: true
+		);
+
+		// Loaded custom dark theme and syntax keyword color apply immediately.
+		if (app.theme.background != (Color) { 0x11, 0x13, 0x18, 255 }) {
+			return "custom dark theme background did not apply".copy(mem);
+		}
+		if (app.theme.primary != (Color) { 0xe0, 0x6c, 0x75, 255 }) {
+			return "custom dark theme primary did not apply".copy(mem);
+		}
+		Element* code_line = qbui::find_text(app.root_tree(), "fn void main() {}");
+		if (!code_line) return "code line not found in tree".copy(mem);
+		if (run_color_at(code_line.runs, 0) != (Color) { 0xff, 0x79, 0xc6, 255 }) {
+			return "custom syntax keyword color did not apply".copy(mem);
+		}
+
+		// Custom keymap: primary+b no longer toggles sidebar, primary+l does.
+		if (!qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES)) {
+			return "files panel should start visible".copy(mem);
+		}
+		app.press("primary+b");
+		if (!qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES)) {
+			return "unbound primary+b should not toggle sidebar".copy(mem);
+		}
+		app.press("primary+l");
+		if (qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES)) {
+			return "rebound primary+l did not toggle sidebar".copy(mem);
+		}
+
+		// Custom editor command rebind: primary+u runs Undo, primary+z does not.
+		app.type_text("X");
+		if (ws.get(&app)!!.active_editor().get(&app)!!.text(tmem) != "Xfn void main() {}\n") {
+			return "typing X did not insert at start".copy(mem);
+		}
+		app.press("primary+z");
+		if (ws.get(&app)!!.active_editor().get(&app)!!.text(tmem) != "Xfn void main() {}\n") {
+			return "unbound primary+z should not undo".copy(mem);
+		}
+		app.press("primary+u");
+		if (ws.get(&app)!!.active_editor().get(&app)!!.text(tmem) != "fn void main() {}\n") {
+			return "rebound primary+u did not undo".copy(mem);
+		}
+
+		// Custom editor binding: alt+d deletes the word right of the caret ("fn").
+		app.press("alt+d");
+		if (ws.get(&app)!!.active_editor().get(&app)!!.text(tmem) != " void main() {}\n") {
+			return "custom alt+d binding did not delete word right".copy(mem);
+		}
+
+		// Command palette reflects the custom shortcut for Toggle Sidebar.
+		app.press("primary+shift+p");
+		kit::CommandPalette* pal = ws.get(&app)!!.palette.get(&app)!!;
+		bool found_sidebar = false;
+		foreach (item : pal.items) {
+			if (item.label == "View: Toggle Sidebar") {
+				if (item.shortcut != "primary+l") {
+					return string::format(mem, "expected sidebar shortcut primary+l, got %s", item.shortcut);
+				}
+				found_sidebar = true;
+			}
+		}
+		if (!found_sidebar) return "Toggle Sidebar command missing from palette".copy(mem);
+		app.press("escape");
+
+		// External edit to themes.json reloads automatically via the config-folder file watch.
+		if ((ulong)ws.get(&app)!!.settings_watch == 0) return "settings file watch did not start".copy(mem);
+		file::save(themes_path, `{ "dark": { "primary": "#98c379" } }`)!!;
+		Color expected_primary = { 0x98, 0xc3, 0x79, 255 };
+		Clock reload_start = clock::now();
+		while (app.theme.primary != expected_primary && reload_start.to_now().to_duration() < WATCH_WAIT_DEADLINE) {
+			if (app.needs_frame()) {
+				app.step();
+			} else {
+				thread::sleep_ms(15);
+			}
+		}
+		if (app.needs_frame()) app.step();
+		if (app.theme.primary != expected_primary) {
+			return "external themes.json change did not reload before deadline".copy(mem);
+		}
+		if (app.theme.background != qbed::DARK_THEME.background) {
+			return "reloaded themes.json did not reset background to default".copy(mem);
+		}
+		if (ws.get(&app)!!.status != "Reloaded settings") {
+			return string::format(mem, "expected status Reloaded settings, got %s", ws.get(&app)!!.status);
+		}
+		if (ws.get(&app)!!.status_error) return "valid external settings reload flagged status_error".copy(mem);
+
+		// Writing malformed JSON reports an error without crashing and falls back to defaults.
+		file::save(themes_path, `{ broken`)!!;
+		Clock err_start = clock::now();
+		while (!ws.get(&app)!!.status_error && err_start.to_now().to_duration() < WATCH_WAIT_DEADLINE) {
+			if (app.needs_frame()) {
+				app.step();
+			} else {
+				thread::sleep_ms(15);
+			}
+		}
+		if (app.needs_frame()) app.step();
+		if (app.theme.primary != qbed::DARK_THEME.primary) {
+			return "malformed themes.json did not fall back to default primary color".copy(mem);
+		}
+		if (!ws.get(&app)!!.status_error) {
+			return "malformed themes.json did not set status_error before deadline".copy(mem);
+		}
+		if (!ws.get(&app)!!.output.str_view().contains("themes.json: invalid JSON")) {
+			return "malformed themes.json error missing from output log".copy(mem);
+		}
+	};
+	return "";
+}
+
 module qbed_settings_test @test;
-import qbed, qbed::syntax, qbui, qbui::entity, qbui::kit, std::collections::list, std::io::file, std::io::path, std::thread, std::time;
+import qbed, qbed::syntax, qbed_test_util, qbui, qbui::entity, qbui::kit, std::collections::list, std::io::file, std::io::path, std::thread, std::time;
 
 fn void hex_color_parser_supports_short_long_and_alpha_and_rejects_bad_values() {
 	test::eq(qbed::parse_hex_color("#abc")!!, (Color) { 0xaa, 0xbb, 0xcc, 255 });
@@ -211,115 +367,14 @@ fn void malformed_settings_files_report_warnings_and_keep_defaults_without_crash
 }
 
 fn void workspace_loads_custom_themes_and_keymap_and_reloads_on_external_change() {
-	@pool() {
-		path::Path cfg = path::temp_directory(tmem)!!.tappend("qbed_step7_settings_live")!!;
-		if (path::exists(cfg)) (void)path::rmtree(cfg);
-		path::mkdir(cfg, recursive: true)!!;
-		defer (void)path::rmtree(cfg);
-
-		path::Path themes_path = cfg.tappend(qbed::THEMES_FILE_NAME)!!;
-		path::Path keymap_path = cfg.tappend(qbed::KEYMAP_FILE_NAME)!!;
-
-		file::save(
-			themes_path,
-			`{
-				"dark": {
-					"background": "#111318",
-					"primary": "#e06c75",
-					"syntax": { "keyword": "#ff79c6" }
-				}
-			}`
-		)!!;
-		file::save(
-			keymap_path,
-			`{
-				"commands": {
-					"toggle_sidebar": "primary+l",
-					"undo": "primary+u"
-				},
-				"editor": {
-					"alt+d": "delete_word_right"
-				}
-			}`
-		)!!;
-
-		App app;
-		defer app.free();
-		WorkspaceHandle ws = qbed_settings_test::@open_settings_ws(
-			&app,
-			cfg,
-			path: "demo.c3",
-			text: "fn void main() {}\n",
-			watch: true
-		);
-
-		// Loaded custom dark theme and syntax keyword color apply immediately.
-		test::eq(app.theme.background, (Color) { 0x11, 0x13, 0x18, 255 });
-		test::eq(app.theme.primary, (Color) { 0xe0, 0x6c, 0x75, 255 });
-		Element* code_line = qbui::find_text(app.root_tree(), "fn void main() {}");
-		test::@check(code_line != null);
-		test::eq(qbed_settings_test::run_color_at(code_line.runs, 0), (Color) { 0xff, 0x79, 0xc6, 255 });
-
-		// Custom keymap: primary+b no longer toggles sidebar, primary+l does.
-		test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
-		app.press("primary+b");
-		test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
-		app.press("primary+l");
-		test::@check(!qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_FILES));
-
-		// Custom editor command rebind: primary+u runs Undo, primary+z does not.
-		app.type_text("X");
-		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "Xfn void main() {}\n");
-		app.press("primary+z");
-		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "Xfn void main() {}\n");
-		app.press("primary+u");
-		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "fn void main() {}\n");
-
-		// Custom editor binding: alt+d deletes the word right of the caret ("fn").
-		app.press("alt+d");
-		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), " void main() {}\n");
-
-		// Command palette reflects the custom shortcut for Toggle Sidebar.
-		app.press("primary+shift+p");
-		kit::CommandPalette* pal = ws.get(&app)!!.palette.get(&app)!!;
-		bool found_sidebar = false;
-		foreach (item : pal.items) {
-			if (item.label == "View: Toggle Sidebar") {
-				test::eq(item.shortcut, "primary+l");
-				found_sidebar = true;
-			}
-		}
-		test::@check(found_sidebar);
-		app.press("escape");
-
-		// External edit to themes.json reloads automatically via the config-folder file watch.
-		test::@check((ulong)ws.get(&app)!!.settings_watch != 0);
-		file::save(themes_path, `{ "dark": { "primary": "#98c379" } }`)!!;
-		Color expected_primary = { 0x98, 0xc3, 0x79, 255 };
-		for (int i = 0; i < 200 && app.theme.primary != expected_primary; i++) {
-			thread::sleep_ms(20);
-			if (app.needs_frame()) app.step();
-		}
-		test::eq(app.theme.primary, expected_primary);
-		test::eq(app.theme.background, qbed::DARK_THEME.background);
-		test::eq(ws.get(&app)!!.status, "Reloaded settings");
-		test::@check(!ws.get(&app)!!.status_error);
-
-		// Writing malformed JSON reports an error without crashing and falls back to defaults.
-		file::save(themes_path, `{ broken`)!!;
-		for (int i = 0; i < 200 && !ws.get(&app)!!.status_error; i++) {
-			thread::sleep_ms(20);
-			if (app.needs_frame()) app.step();
-		}
-		test::eq(app.theme.primary, qbed::DARK_THEME.primary);
-		test::@check(ws.get(&app)!!.status_error);
-		test::@check(ws.get(&app)!!.output.str_view().contains("themes.json: invalid JSON"));
-	};
+	String failure = qbed_settings_test::run_settings_watch_scenario();
+	defer if (failure.len) failure.free(mem);
+	test::@check(failure.len == 0, "%s", failure);
 }
 
 fn void open_settings_file_creates_defaults_and_saving_it_reloads_immediately() {
 	@pool() {
-		path::Path cfg = path::temp_directory(tmem)!!.tappend("qbed_step7_open_and_save")!!;
+		path::Path cfg = qbed_test_util::unique_temp_dir("qbed_step7_open_and_save");
 		if (path::exists(cfg)) (void)path::rmtree(cfg);
 		path::mkdir(cfg, recursive: true)!!;
 		defer (void)path::rmtree(cfg);
@@ -352,7 +407,7 @@ fn void open_settings_file_creates_defaults_and_saving_it_reloads_immediately() 
 
 fn void settings_modal_opens_switches_tabs_and_closes_on_escape() {
 	@pool() {
-		path::Path cfg = path::temp_directory(tmem)!!.tappend("qbed_step7_modal")!!;
+		path::Path cfg = qbed_test_util::unique_temp_dir("qbed_step7_modal");
 		if (path::exists(cfg)) (void)path::rmtree(cfg);
 		path::mkdir(cfg, recursive: true)!!;
 		defer (void)path::rmtree(cfg);
@@ -399,7 +454,7 @@ fn void theme_presets_load_merge_and_warn_on_unknown() {
 			}
 		}
 
-		path::Path cfg = path::temp_directory(tmem)!!.tappend("qbed_step7_presets")!!;
+		path::Path cfg = qbed_test_util::unique_temp_dir("qbed_step7_presets");
 		if (path::exists(cfg)) (void)path::rmtree(cfg);
 		path::mkdir(cfg, recursive: true)!!;
 		defer (void)path::rmtree(cfg);
@@ -441,7 +496,7 @@ fn void theme_presets_load_merge_and_warn_on_unknown() {
 
 fn void selecting_theme_preset_in_workspace_applies_live_and_persists() {
 	@pool() {
-		path::Path cfg = path::temp_directory(tmem)!!.tappend("qbed_step7_select_preset")!!;
+		path::Path cfg = qbed_test_util::unique_temp_dir("qbed_step7_select_preset");
 		if (path::exists(cfg)) (void)path::rmtree(cfg);
 		path::mkdir(cfg, recursive: true)!!;
 		defer (void)path::rmtree(cfg);

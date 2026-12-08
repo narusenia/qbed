@@ -1,9 +1,10 @@
 module qbed_lsp_test;
-import qbui::kit::lsp, qbed, qbui, qbui::entity, qbui::kit, rope, std::io::file, std::io::path, std::thread, std::time;
+import qbui::kit::lsp, qbed, qbed_test_util, qbui, qbui::entity, qbui::kit, rope, std::io::file, std::io::path, std::thread, std::time;
 
 alias WorkspaceHandle = entity::Handle{qbed::Workspace};
 
 const String[*] LSP_TEST_FONTS = { "Menlo", "Helvetica", "DejaVu Sans Mono", "DejaVu Sans", "Consolas", "Segoe UI" };
+const Duration LSP_WAIT_DEADLINE = 10_000 * time::MS;
 
 macro WorkspaceHandle @open_lsp_ws(App* app, String path = "", String text = "", String root_dir = "") {
 	app.init(mem);
@@ -24,13 +25,30 @@ fn void pump_tasks(App* app) {
 	if (app.needs_frame()) app.step();
 }
 
-fn bool wait_for_lsp_ready(App* app, WorkspaceHandle ws) {
-	for (int i = 0; i < 150; i++) {
+fn bool deadline_exceeded(Clock start, Duration limit) => start.to_now().to_duration() >= limit;
+
+fn bool wait_for_lsp_ready(App* app, WorkspaceHandle ws, Duration limit = LSP_WAIT_DEADLINE) {
+	Clock start = clock::now();
+	while (!deadline_exceeded(start, limit)) {
 		pump_tasks(app);
 		qbed::Workspace* w = ws.get(app)!!;
 		if (w.lsp.client && w.lsp.client.is_ready()) return true;
 		if (w.lsp.start_failed) return false;
-		thread::sleep_ms(20);
+		thread::sleep_ms(10);
+	}
+	return false;
+}
+
+fn bool has_c3c_error_on_line(qbed::Tab* tab, sz line) {
+	if (!tab || !tab.syntax) return false;
+	foreach (&d : tab.syntax.diagnostics) {
+		// Ignore the stale parser diagnostic ("Expected ';'") left over from the completion edit in step 3;
+		// wait for c3c's type-check diagnostic on `int x = "bad";` after save.
+		if (d.severity == lsp::DiagnosticSeverity.ERROR && d.range.start.line == line && !d.message.contains(
+			"Expected ';'"
+		)) {
+			return true;
+		}
 	}
 	return false;
 }
@@ -74,6 +92,241 @@ fn Element* find_gutter_icon_on_row(Element* e, Element* line_number, float row_
 	return null;
 }
 
+// Run the full LSP workspace scenario inside a helper so `defer app.free()` always stops ccu-lsp and joins
+// every LspReadJob worker thread before the `@test` function asserts on the returned error string.
+fn String run_workspace_lsp_scenario() {
+	@pool() {
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step5_ws_lsp_test");
+		if (path::exists(root)) (void)path::rmtree(root);
+		(void)path::mkdir(root, recursive: true);
+		defer (void)path::rmtree(root);
+
+		path::Path src_dir = root.tappend("src")!!;
+		(void)path::mkdir(src_dir, recursive: true);
+		String proj = `{"langrev":"1","version":"0.1.0","sources":["src/**"],"targets":{"demo":{"type":"executable"}}}`;
+		file::save(root.tappend("project.json")!!, proj)!!;
+
+		path::Path helper_path = src_dir.tappend("helper.c3")!!;
+		String helper_code = "module demo;\n\n<* Adds one to n. *>\nfn int add_one(int n) => n + 1;\n";
+		file::save(helper_path, helper_code)!!;
+
+		path::Path main_path = src_dir.tappend("main.c3")!!;
+		String main_code = "module demo;\n\nfn int main() {\n\treturn add_one(41);\n}\n";
+		file::save(main_path, main_code)!!;
+
+		App app;
+		defer app.free();
+		WorkspaceHandle ws = @open_lsp_ws(&app, path: (String)main_path, text: main_code, root_dir: (String)root);
+
+		if (!wait_for_lsp_ready(&app, ws)) return ""; // skip cleanly if ccu-lsp is not on PATH
+
+		// 1. Pointer hover via editor.on_hover_asked after kit::HOVER_DELAY on `add_one`.
+		{
+			Element* call_line = find_text_containing(app.root_tree(), "add_one(41)");
+			if (!call_line) return "could not find add_one call line in tree".copy(mem);
+			kit::Editor* hover_ed = ws.get(&app)!!.active_editor().get(&app)!!;
+			Style line_style = {
+				.font = hover_ed.font,
+				.font_size = hover_ed.font_size ?: app.theme.font_size.md,
+				.line_height = hover_ed.look.own_box ? hover_ed.look.box.line_height : 0,
+			};
+			TextLayout layout = app.layout_text(call_line.text, float::inf, line_style);
+			float hx = call_line.rect.x + layout.position_of(10).x; // inside `add_one`
+			float hy = call_line.rect.y + call_line.rect.h / 2;
+
+			app.set_time((Duration)1_000_000);
+			app.pointer({ .kind = POINTER_MOVE, .x = hx, .y = hy });
+			app.step();
+
+			app.set_time((Duration)1_000_000 + kit::HOVER_DELAY + qbui::ms(10));
+			bool got_hover = false;
+			Clock start = clock::now();
+			while (!got_hover && !deadline_exceeded(start, LSP_WAIT_DEADLINE)) {
+				pump_tasks(&app);
+				kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
+				if (ed.hover_text.len > 0) {
+					got_hover = true;
+				} else {
+					thread::sleep_ms(10);
+				}
+			}
+			if (!got_hover) return "editor hover popup did not open after pointer dwell".copy(mem);
+			kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
+			if (!ed.hover_text.contains("add_one")) return "hover text did not mention add_one".copy(mem);
+			if (!find_text_containing(app.root_tree(), "Adds one to n.")) {
+				return "hover popup did not render doc comment".copy(mem);
+			}
+
+			// Escape / editor action dismisses hover.
+			app.press("escape");
+			if (ws.get(&app)!!.active_editor().get(&app)!!.hover_text.len != 0) {
+				return "escape did not dismiss hover popup".copy(mem);
+			}
+		}
+
+		// 2. Go to definition across files via F12 (jumps from main.c3 to helper.c3 line 3).
+		{
+			ws.get(&app)!!.active_editor().@change(&app ; ed) {
+				ed.set_caret(qbed::lsp_position_to_offset(&ed.buffer.text, { 3, 10 }));
+			};
+			app.step();
+
+			app.press("f12");
+			bool jumped = false;
+			Clock start = clock::now();
+			while (!jumped && !deadline_exceeded(start, LSP_WAIT_DEADLINE)) {
+				pump_tasks(&app);
+				if (ws.get(&app)!!.active_path().ends_with("helper.c3")) {
+					jumped = true;
+				} else {
+					thread::sleep_ms(10);
+				}
+			}
+			if (!jumped) return "F12 go to definition did not jump to helper.c3".copy(mem);
+			qbed::CaretPosition caret = qbed::caret_position(ws.get(&app)!!.active_editor().get(&app)!!);
+			if (caret.line != 4) {
+				return string::format(mem, "expected definition on line 4, got line %d", caret.line);
+			}
+		}
+
+		// Switch back to main.c3 (tab 0).
+		{
+			ws.@update(&app ; cx, w) {
+				w.select_tab(cx, 0);
+			};
+			app.step();
+			if (!ws.get(&app)!!.active_path().ends_with("main.c3")) {
+				return "failed to switch back to main.c3".copy(mem);
+			}
+		}
+
+		// 3. Typing a word triggers app-supplied completion (complete_words + app_completes), and Enter accepts it.
+		{
+			ws.get(&app)!!.active_editor().@change(&app ; ed) {
+				ed.set_text("module demo;\n\nfn int main() {\n\treturn \n}\n");
+				ed.set_caret(qbed::lsp_position_to_offset(&ed.buffer.text, { 3, 8 }));
+			};
+			app.step();
+
+			app.type_text("add_");
+			bool got_comp = false;
+			Clock start = clock::now();
+			while (!got_comp && !deadline_exceeded(start, LSP_WAIT_DEADLINE)) {
+				pump_tasks(&app);
+				if (ws.get(&app)!!.active_editor().get(&app)!!.completing) {
+					got_comp = true;
+				} else {
+					thread::sleep_ms(10);
+				}
+			}
+			if (!got_comp) return "editor completion popup did not open while typing a word".copy(mem);
+			if (!find_text_containing(app.root_tree(), "add_one")) {
+				return "completion popup did not render add_one".copy(mem);
+			}
+
+			// Select `add_one` if not already row 0, then let Editor handle Enter to accept it.
+			kit::Editor* comp_ed = ws.get(&app)!!.active_editor().get(&app)!!;
+			foreach (i, &m : comp_ed.matches) {
+				if (m.label == "add_one") {
+					comp_ed.chosen = i;
+					if (m.icon.is_empty()) {
+						return "LSP completion item should carry a symbol-kind icon".copy(mem);
+					}
+					break;
+				}
+			}
+			app.press("enter");
+			if (ws.get(&app)!!.active_editor().get(&app)!!.completing) {
+				return "completion popup stayed open after Enter".copy(mem);
+			}
+			String updated = ws.get(&app)!!.active_editor().get(&app)!!.text(tmem);
+			if (!updated.contains("return add_one")) {
+				return "completion acceptance did not insert add_one".copy(mem);
+			}
+		}
+
+		// 4. Diagnostics in gutter + underlined text + F8 navigation after saving a c3c error.
+		{
+			ws.get(&app)!!.active_editor().@change(&app ; ed) {
+				ed.set_text("module demo;\n\nfn int main() {\n\tint x = \"bad\";\n\treturn x;\n}\n");
+			};
+			app.step();
+
+			// Save triggers ccu-lsp c3c check; wait for the compiler type-error diagnostic AND its rendered underline.
+			app.press("primary+s");
+			bool got_diag = false;
+			Clock diag_start = clock::now();
+			while (!got_diag && !deadline_exceeded(diag_start, LSP_WAIT_DEADLINE)) {
+				pump_tasks(&app);
+				qbed::Tab* tab = ws.get(&app)!!.active_tab();
+				if (has_c3c_error_on_line(
+					tab,
+					3
+				) && find_underlined_line(app.root_tree(), `int x = "bad";`, qbed::DARK_THEME.danger) != null) {
+					got_diag = true;
+				} else {
+					thread::sleep_ms(15);
+				}
+			}
+			if (!got_diag) return "expected c3c diagnostic and wavy underline in active tab after save".copy(mem);
+
+			Element* line_num = qbui::find_text(app.root_tree(), "4");
+			if (!line_num) return "line number 4 not found in editor gutter".copy(mem);
+			Element* gutter_icon = find_gutter_icon_on_row(app.root_tree(), line_num, ws.get(&app)!!.active_editor()
+				.get(&app)!!.row_height);
+			if (!gutter_icon) return "diagnostic gutter icon not rendered left of line number 4".copy(mem);
+
+			// Clicking the gutter marker focuses the diagnostic line and reports its message.
+			app.click_element(gutter_icon);
+			qbed::CaretPosition clicked_caret = qbed::caret_position(ws.get(&app)!!.active_editor().get(&app)!!);
+			if (clicked_caret.line != 4) {
+				return string::format(mem, "gutter click expected line 4, got %d", clicked_caret.line);
+			}
+			if (!ws.get(&app)!!.status.len || !ws.get(&app)!!.status_error) {
+				return "gutter click did not show diagnostic error in status bar".copy(mem);
+			}
+			ws.get(&app)!!.set_status("");
+			ws.get(&app)!!.active_editor().@change(&app ; ed) {
+				ed.set_caret(0);
+			};
+			app.step();
+
+			Element* bad_line = find_underlined_line(app.root_tree(), `int x = "bad";`, qbed::DARK_THEME.danger);
+			if (!bad_line) return "diagnostic wavy underline run not rendered on error line".copy(mem);
+			if (!qbui::is_sorted(bad_line.runs)) return "diagnostic overlay broke TextRun sort order".copy(mem);
+
+			// F8 jumps to the diagnostic and displays its message in the status bar.
+			app.press("f8");
+			qbed::CaretPosition caret = qbed::caret_position(ws.get(&app)!!.active_editor().get(&app)!!);
+			if (caret.line != 4) {
+				return string::format(mem, "F8 expected line 4, got %d", caret.line);
+			}
+			if (!ws.get(&app)!!.status.len || !ws.get(&app)!!.status_error) {
+				return "F8 did not display diagnostic error in status bar".copy(mem);
+			}
+
+			// Fixing the error and saving clears the diagnostics.
+			ws.get(&app)!!.active_editor().@change(&app ; ed) {
+				ed.set_text(main_code);
+			};
+			app.step();
+			app.press("primary+s");
+			bool cleared = false;
+			Clock clear_start = clock::now();
+			while (!cleared && !deadline_exceeded(clear_start, LSP_WAIT_DEADLINE)) {
+				pump_tasks(&app);
+				if (ws.get(&app)!!.active_tab().syntax.diagnostics.len() == 0) {
+					cleared = true;
+				} else {
+					thread::sleep_ms(15);
+				}
+			}
+			if (!cleared) return "diagnostics did not clear after fixing and saving".copy(mem);
+		}
+	};
+	return "";
+}
+
 module qbed_lsp_test @test;
 import qbui::kit::lsp, qbed, qbui, qbui::entity, qbui::kit, rope, std::io::file, std::io::path, std::os::env, std::thread, std::time;
 
@@ -110,199 +363,7 @@ fn void lsp_position_and_canonical_key_helpers_round_trip() {
 }
 
 fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_definition() {
-	@pool() {
-		path::Path base = path::temp_directory(tmem)!!;
-		path::Path root = base.tappend("qbed_step5_ws_lsp_test")!!;
-		if (path::exists(root)) (void)path::rmtree(root);
-		(void)path::mkdir(root, recursive: true);
-		defer (void)path::rmtree(root);
-
-		path::Path src_dir = root.tappend("src")!!;
-		(void)path::mkdir(src_dir, recursive: true);
-		String proj = `{"langrev":"1","version":"0.1.0","sources":["src/**"],"targets":{"demo":{"type":"executable"}}}`;
-		file::save(root.tappend("project.json")!!, proj)!!;
-
-		path::Path helper_path = src_dir.tappend("helper.c3")!!;
-		String helper_code = "module demo;\n\n<* Adds one to n. *>\nfn int add_one(int n) => n + 1;\n";
-		file::save(helper_path, helper_code)!!;
-
-		path::Path main_path = src_dir.tappend("main.c3")!!;
-		String main_code = "module demo;\n\nfn int main() {\n\treturn add_one(41);\n}\n";
-		file::save(main_path, main_code)!!;
-
-		App app;
-		defer app.free();
-		WorkspaceHandle ws = qbed_lsp_test::@open_lsp_ws(&app, path: main_path, text: main_code, root_dir: root);
-
-		if (!qbed_lsp_test::wait_for_lsp_ready(&app, ws)) return; // skip cleanly if ccu-lsp is not on PATH
-
-		// 1. Pointer hover via editor.on_hover_asked after kit::HOVER_DELAY on `add_one`.
-		{
-			Element* call_line = qbed_lsp_test::find_text_containing(app.root_tree(), "add_one(41)");
-			test::@check(call_line != null, "could not find add_one call line in tree");
-			kit::Editor* hover_ed = ws.get(&app)!!.active_editor().get(&app)!!;
-			Style line_style = {
-				.font = hover_ed.font,
-				.font_size = hover_ed.font_size ?: app.theme.font_size.md,
-				.line_height = hover_ed.look.own_box ? hover_ed.look.box.line_height : 0,
-			};
-			TextLayout layout = app.layout_text(call_line.text, float::inf, line_style);
-			float hx = call_line.rect.x + layout.position_of(10).x; // inside `add_one`
-			float hy = call_line.rect.y + call_line.rect.h / 2;
-
-			app.set_time((Duration)1_000_000);
-			app.pointer({ .kind = POINTER_MOVE, .x = hx, .y = hy });
-			app.step();
-
-			app.set_time((Duration)1_000_000 + kit::HOVER_DELAY + qbui::ms(10));
-			bool got_hover = false;
-			for (int i = 0; i < 120 && !got_hover; i++) {
-				qbed_lsp_test::pump_tasks(&app);
-				kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
-				if (ed.hover_text.len > 0) got_hover = true;
-				if (!got_hover) thread::sleep_ms(20);
-			}
-			test::@check(got_hover, "editor hover popup did not open after pointer dwell");
-			kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
-			test::@check(ed.hover_text.contains("add_one"));
-			test::@check(qbed_lsp_test::find_text_containing(app.root_tree(), "Adds one to n.") != null);
-
-			// Escape / editor action dismisses hover.
-			app.press("escape");
-			test::eq(ws.get(&app)!!.active_editor().get(&app)!!.hover_text.len, 0);
-		}
-
-		// 2. Go to definition across files via F12 (jumps from main.c3 to helper.c3 line 3).
-		{
-			ws.get(&app)!!.active_editor().@change(&app ; ed) {
-				ed.set_caret(qbed::lsp_position_to_offset(&ed.buffer.text, { 3, 10 }));
-			};
-			app.step();
-
-			app.press("f12");
-			bool jumped = false;
-			for (int i = 0; i < 120 && !jumped; i++) {
-				qbed_lsp_test::pump_tasks(&app);
-				if (ws.get(&app)!!.active_path().ends_with("helper.c3")) jumped = true;
-				if (!jumped) thread::sleep_ms(20);
-			}
-			test::@check(jumped, "F12 go to definition did not jump to helper.c3");
-			qbed::CaretPosition caret = qbed::caret_position(ws.get(&app)!!.active_editor().get(&app)!!);
-			test::eq(caret.line, 4); // 1-based line 4 == 0-based line 3 (`fn int add_one`)
-		}
-
-		// Switch back to main.c3 (tab 0).
-		{
-			ws.@update(&app ; cx, w) {
-				w.select_tab(cx, 0);
-			};
-			app.step();
-			test::@check(ws.get(&app)!!.active_path().ends_with("main.c3"));
-		}
-
-		// 3. Typing a word triggers app-supplied completion (complete_words + app_completes), and Enter accepts it.
-		{
-			ws.get(&app)!!.active_editor().@change(&app ; ed) {
-				ed.set_text("module demo;\n\nfn int main() {\n\treturn \n}\n");
-				ed.set_caret(qbed::lsp_position_to_offset(&ed.buffer.text, { 3, 8 }));
-			};
-			app.step();
-
-			app.type_text("add_");
-			bool got_comp = false;
-			for (int i = 0; i < 120 && !got_comp; i++) {
-				qbed_lsp_test::pump_tasks(&app);
-				if (ws.get(&app)!!.active_editor().get(&app)!!.completing) got_comp = true;
-				if (!got_comp) thread::sleep_ms(20);
-			}
-			test::@check(got_comp, "editor completion popup did not open while typing a word");
-			test::@check(qbed_lsp_test::find_text_containing(app.root_tree(), "add_one") != null);
-
-			// Select `add_one` if not already row 0, then let Editor handle Enter to accept it.
-			kit::Editor* comp_ed = ws.get(&app)!!.active_editor().get(&app)!!;
-			foreach (i, &m : comp_ed.matches) {
-				if (m.label == "add_one") {
-					comp_ed.chosen = i;
-					test::@check(!m.icon.is_empty(), "LSP completion item should carry a symbol-kind icon");
-					break;
-				}
-			}
-			app.press("enter");
-			test::@check(!ws.get(&app)!!.active_editor().get(&app)!!.completing);
-			String updated = ws.get(&app)!!.active_editor().get(&app)!!.text(tmem);
-			test::@check(updated.contains("return add_one"), "completion acceptance did not insert add_one");
-		}
-
-		// 4. Diagnostics in gutter + underlined text + F8 navigation after saving a c3c error.
-		{
-			ws.get(&app)!!.active_editor().@change(&app ; ed) {
-				ed.set_text("module demo;\n\nfn int main() {\n\tint x = \"bad\";\n\treturn x;\n}\n");
-			};
-			app.step();
-
-			// Save triggers ccu-lsp c3c check.
-			app.press("primary+s");
-			bool got_diag = false;
-			for (int i = 0; i < 200 && !got_diag; i++) {
-				qbed_lsp_test::pump_tasks(&app);
-				qbed::Tab* tab = ws.get(&app)!!.active_tab();
-				if (tab && tab.syntax && tab.syntax.diagnostics.len() > 0) got_diag = true;
-				if (!got_diag) thread::sleep_ms(25);
-			}
-			test::@check(got_diag, "expected c3c diagnostic in active tab after save");
-
-			qbed::Tab* tab = ws.get(&app)!!.active_tab();
-			test::eq(tab.syntax.diagnostics[0].severity, lsp::DiagnosticSeverity.ERROR);
-			test::eq(tab.syntax.diagnostics[0].range.start.line, 3);
-			Element* line_num = qbui::find_text(app.root_tree(), "4");
-			test::@check(line_num != null, "line number 4 not found in editor gutter");
-			Element* gutter_icon = qbed_lsp_test::find_gutter_icon_on_row(
-				app.root_tree(),
-				line_num,
-				ws.get(&app)!!.active_editor()
-				.get(&app)!!.row_height);
-			test::@check(gutter_icon != null, "diagnostic gutter icon not rendered left of line number 4");
-
-			// Clicking the gutter marker focuses the diagnostic line and reports its message.
-			app.click_element(gutter_icon);
-			qbed::CaretPosition clicked_caret = qbed::caret_position(ws.get(&app)!!.active_editor().get(&app)!!);
-			test::eq(clicked_caret.line, 4);
-			test::@check(ws.get(&app)!!.status.len > 0);
-			test::@check(ws.get(&app)!!.status_error);
-			ws.get(&app)!!.set_status("");
-			ws.get(&app)!!.active_editor().@change(&app ; ed) {
-				ed.set_caret(0);
-			};
-			app.step();
-
-			Element* bad_line = qbed_lsp_test::find_underlined_line(
-				app.root_tree(),
-				`int x = "bad";`,
-				qbed::DARK_THEME.danger
-			);
-			test::@check(bad_line != null, "diagnostic wavy underline run not rendered on error line");
-			test::@check(qbui::is_sorted(bad_line.runs), "diagnostic overlay broke TextRun sort order");
-
-			// F8 jumps to the diagnostic and displays its message in the status bar.
-			app.press("f8");
-			qbed::CaretPosition caret = qbed::caret_position(ws.get(&app)!!.active_editor().get(&app)!!);
-			test::eq(caret.line, 4);
-			test::@check(ws.get(&app)!!.status.len > 0);
-			test::@check(ws.get(&app)!!.status_error);
-
-			// Fixing the error and saving clears the diagnostics.
-			ws.get(&app)!!.active_editor().@change(&app ; ed) {
-				ed.set_text(main_code);
-			};
-			app.step();
-			app.press("primary+s");
-			bool cleared = false;
-			for (int i = 0; i < 200 && !cleared; i++) {
-				qbed_lsp_test::pump_tasks(&app);
-				if (ws.get(&app)!!.active_tab().syntax.diagnostics.len() == 0) cleared = true;
-				if (!cleared) thread::sleep_ms(25);
-			}
-			test::@check(cleared, "diagnostics did not clear after fixing and saving");
-		}
-	};
+	String failure = qbed_lsp_test::run_workspace_lsp_scenario();
+	defer if (failure.len) failure.free(mem);
+	test::@check(failure.len == 0, "%s", failure);
 }

@@ -26,6 +26,8 @@ macro WorkspaceHandle @open_search_ws(App* app, String path = "", String text = 
 	return ws;
 }
 
+const Duration SEARCH_WAIT_DEADLINE = 8_000 * time::MS;
+
 fn Element* find_text_with_substring(Element* e, String needle) {
 	if (!e) return null;
 	if (e.text.len && e.text.contains(needle)) return e;
@@ -36,8 +38,56 @@ fn Element* find_text_with_substring(Element* e, String needle) {
 	return null;
 }
 
+// Run the async workspace search UI scenario inside a helper so `defer app.free()` always joins the background
+// search task before the `@test` function asserts on the returned error string.
+fn String run_project_search_ui_scenario(String root, String util_c3) {
+	App app;
+	defer app.free();
+	WorkspaceHandle ws = @open_search_ws(&app, root_dir: root);
+
+	app.press("primary+shift+f");
+	if (!qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_SEARCH)) {
+		return "search panel did not open on primary+shift+f".copy(mem);
+	}
+	app.type_text("target_fn");
+	app.press("enter");
+
+	Clock start = clock::now();
+	while (ws.get(&app)!!.search.searching && start.to_now().to_duration() < SEARCH_WAIT_DEADLINE) {
+		if (app.needs_frame()) {
+			app.step();
+		} else {
+			thread::sleep_ms(10);
+		}
+	}
+	app.step();
+	if (ws.get(&app)!!.search.searching) return "project search did not finish before deadline".copy(mem);
+	if (ws.get(&app)!!.search.matches.len() != 3) {
+		return string::format(mem, "expected 3 search matches, got %d", ws.get(&app)!!.search.matches.len());
+	}
+
+	Element* row = find_text_with_substring(app.root_tree(), "src/util.c3:3");
+	if (!row) return "project search result row should render".copy(mem);
+	app.click_element(row);
+
+	if (ws.get(&app)!!.active_path() != util_c3) {
+		return string::format(mem, "expected active path %s, got %s", util_c3, ws.get(&app)!!.active_path());
+	}
+	kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
+	qbed::CaretPosition pos = qbed::caret_position(ed);
+	if (pos.line != 3) return string::format(mem, "expected caret on line 3, got %d", pos.line);
+	@pool() {
+		kit::Selection sel = ed.selection();
+		String selected = ed.buffer.text.copy(tmem, sel.anchor, sel.caret);
+		if (selected != "target_fn") {
+			return string::format(mem, "expected selected target_fn, got %s", selected);
+		}
+	};
+	return "";
+}
+
 module qbed_search_test @test;
-import qbed, qbui, qbui::entity, qbui::kit, std::collections::list, std::io::file, std::io::path, std::thread;
+import qbed, qbed_test_util, qbui, qbui::entity, qbui::kit, std::collections::list, std::io::file, std::io::path, std::thread, std::time;
 
 fn void whole_word_find_and_replace_all_helpers_respect_boundaries_and_case() {
 	String text = "foo foobar _foo foo() FOO\n";
@@ -134,7 +184,7 @@ fn void inline_find_and_replace_replaces_single_all_and_undoes_in_one_step() {
 
 fn void workspace_search_scans_files_skips_ignored_and_binary_and_opens_clicked_match() {
 	@pool() {
-		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step8_project_search")!!;
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step8_project_search");
 		if (path::exists(root)) (void)path::rmtree(root);
 		path::mkdir(root.tappend("src")!!, recursive: true)!!;
 		path::mkdir(root.tappend("build")!!, recursive: true)!!;
@@ -178,35 +228,8 @@ fn void workspace_search_scans_files_skips_ignored_and_binary_and_opens_clicked_
 		test::eq(matches[1].line, 2);
 
 		// Drive the Search dock panel UI end-to-end via Cmd/Ctrl+Shift+F.
-		App app;
-		defer app.free();
-		WorkspaceHandle ws = qbed_search_test::@open_search_ws(&app, root_dir: (String)root);
-
-		app.press("primary+shift+f");
-		test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_SEARCH));
-		app.type_text("target_fn");
-		app.press("enter");
-
-		for (int i = 0; i < 100 && ws.get(&app)!!.search.searching; i++) {
-			thread::sleep_ms(5);
-			app.step();
-		}
-		app.step();
-		test::@check(!ws.get(&app)!!.search.searching);
-		test::eq(ws.get(&app)!!.search.matches.len(), 3);
-
-		Element* row = qbed_search_test::find_text_with_substring(app.root_tree(), "src/util.c3:3");
-		test::@check(row != null, "project search result row should render");
-		app.click_element(row);
-
-		test::eq(ws.get(&app)!!.active_path(), (String)util_c3);
-		kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
-		qbed::CaretPosition pos = qbed::caret_position(ed);
-		test::eq(pos.line, 3);
-		@pool() {
-			kit::Selection sel = ed.selection();
-			String selected = ed.buffer.text.copy(tmem, sel.anchor, sel.caret);
-			test::eq(selected, "target_fn");
-		};
+		String failure = qbed_search_test::run_project_search_ui_scenario((String)root, (String)util_c3);
+		defer if (failure.len) failure.free(mem);
+		test::@check(failure.len == 0, "%s", failure);
 	};
 }
