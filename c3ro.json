@@ -1,5 +1,6 @@
 {
   "c3c": "0.8.6",
+  "recipes": { "trusted": { "harfbuzz": "53f4e2f3e99578264588ac26e51ad052ff7c5393ae4d7b8afa3fdae10f891113" } },
   "fmt": { "align_assignments": false, "brace_style": "K&R", "else_on_newline": false, "max_line_length": 120 },
   "dependencies": {
     "tree_sitter": { "git": "https://github.com/tree-sitter/tree-sitter.git", "tag": "v0.26.13" },
