@@ -59,6 +59,19 @@ fn void unified_diff_and_output_location_parsers_handle_hunks_and_paths() {
 
 	test::@check(!qbed::parse_output_location("plain message without location", &p, &ln, &col));
 	test::@check(!qbed::parse_output_location("https://example.com:8080/page", &p, &ln, &col));
+
+	String rel;
+	qbed::GitFileStatus st;
+	test::@check(qbed::parse_git_porcelain_line(" M src/main.c3", &rel, &st));
+	test::eq(rel, "src/main.c3");
+	test::eq(st, qbed::GitFileStatus.MODIFIED);
+	test::@check(qbed::parse_git_porcelain_line("?? src/new.c3", &rel, &st));
+	test::eq(rel, "src/new.c3");
+	test::eq(st, qbed::GitFileStatus.UNTRACKED);
+	test::@check(qbed::parse_git_porcelain_line("R  src/old.c3 -> src/renamed.c3", &rel, &st));
+	test::eq(rel, "src/renamed.c3");
+	test::eq(st, qbed::GitFileStatus.RENAMED);
+	test::@check(!qbed::parse_git_porcelain_line("", &rel, &st));
 }
 
 fn void output_panel_jumps_on_clickable_lines_and_clears_cleanly() {

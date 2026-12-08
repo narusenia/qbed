@@ -1,16 +1,13 @@
 // Task runner (c3fmt / c3ro build / c3ro test), virtualized Output panel with clickable error links, Problems filter,
-// tab QoL commands, and lightweight Git branch & diff gutter support.
+// tab QoL commands, and streaming Git branch, file status, and diff gutter support via `Cx.run_process`.
 module qbed;
-import qbui::kit::lsp, qbed::logging, qbed::syntax, qbui, qbui::entity, qbui::kit, qbui::kit::headless, rope, std::collections::list, std::core::mem::allocators, std::io::file, std::io::path, std::math, std::os::process;
+import qbui::kit::lsp, qbed::logging, qbed::syntax, qbui, qbui::entity, qbui::kit, qbui::kit::headless, rope, std::collections::list, std::collections::map, std::io::file, std::io::path, std::math;
 
 <* Maximum output lines kept in the Output panel ring buffer. *>
 const sz MAX_OUTPUT_LINES = 2000;
 
 <* Height of one line row in the virtualized Output panel, in logical pixels. *>
 const float OUTPUT_ROW_HEIGHT = 18;
-
-<* Maximum stdout/stderr bytes captured from a single background task or git command (512 KiB). *>
-const sz MAX_PROCESS_OUTPUT_BYTES = 512 << 10;
 
 <* Filter mode for the Problems dock panel. *>
 enum ProblemsFilter {
@@ -33,73 +30,101 @@ struct GitLineMark {
 	GitLineState kind;
 }
 
-<* Background task specification passed to `cx.spawn`; owned by `LibcAllocator`. *>
-struct TaskJob {
-	ulong gen;
-	String title;
-	List{String} argv;
-	String reload_path; // non-empty when the command formats a file on disk to reload on success
+<* File-level Git working-tree status used by `FileTree.decor_of`. *>
+enum GitFileStatus : (String badge) {
+	CLEAN { "" },
+	MODIFIED { "M" },
+	ADDED { "A" },
+	UNTRACKED { "U" },
+	DELETED { "D" },
+	RENAMED { "R" },
 }
 
-<* Completed background task reply delivered via `WorkspaceMsg`; owned by `LibcAllocator`. *>
-struct TaskResult {
-	ulong gen;
-	String title;
-	String output;
-	String reload_path;
-	int exit_code;
-	bool start_failed;
-}
-
-<* Background Git inspection job passed to `cx.spawn`; owned by `LibcAllocator`. *>
-struct GitStatusJob {
-	ulong gen;
-	String root_dir;
-	String active_path;
-}
-
-<* Completed Git status & active-file diff reply; owned by `LibcAllocator`. *>
-struct GitStatusResult {
-	ulong gen;
-	String branch;
-	String active_path;
-	List{GitLineMark} marks;
-}
-
-<* Workspace state for background tasks and Git status. *>
+<* Workspace state for streaming child-process tasks and Git status. *>
 struct GitTasksState {
 	bool git_enabled;
-	ulong task_gen;
+	ProcessId task_proc;
 	bool task_running;
-	ulong git_gen;
+	String task_title;
+	String task_reload_path;
+	ProcessId git_branch_proc;
 	String git_branch; // heap-owned current branch name, empty when not a Git repo
+	String git_branch_pending;
+	ProcessId git_diff_proc;
+	String git_diff_path;
+	DString git_diff_buf;
+	ProcessId git_status_proc;
+	HashMap{String, GitFileStatus} file_statuses; // keyed by canonical file path
+	HashMap{String, GitFileStatus} file_statuses_pending;
 	ProblemsFilter problems_filter;
 }
 
-<* Free heap strings owned by `self`. *>
+<* Initialize maps and buffers owned by `self`. *>
+fn void GitTasksState.init(&self, bool git_enabled) {
+	*self = { .git_enabled = git_enabled };
+	self.git_diff_buf.init(mem);
+	self.file_statuses.init(mem);
+	self.file_statuses_pending.init(mem);
+}
+
+<* Free all heap strings, buffers, and maps owned by `self`. *>
 fn void GitTasksState.free(&self) {
+	if (self.task_title.ptr) self.task_title.free(mem);
+	if (self.task_reload_path.ptr) self.task_reload_path.free(mem);
 	if (self.git_branch.ptr) self.git_branch.free(mem);
+	if (self.git_branch_pending.ptr) self.git_branch_pending.free(mem);
+	if (self.git_diff_path.ptr) self.git_diff_path.free(mem);
+	self.git_diff_buf.free();
+	clear_git_status_map(&self.file_statuses);
+	self.file_statuses.free();
+	clear_git_status_map(&self.file_statuses_pending);
+	self.file_statuses_pending.free();
 	*self = { };
 }
 
-<* Free a `TaskResult` allocated with `LibcAllocator`. *>
-fn void free_task_result(TaskResult* res) {
-	if (!res) return;
-	LibcAllocator libc_alloc;
-	if (res.title.ptr) res.title.free(&libc_alloc);
-	if (res.output.ptr) res.output.free(&libc_alloc);
-	if (res.reload_path.ptr) res.reload_path.free(&libc_alloc);
-	alloc::free(&libc_alloc, res);
+fn void clear_git_status_map(HashMap{String, GitFileStatus}* map) @private {
+	map.@each(; String k, GitFileStatus v) {
+		if (k.ptr) k.free(mem);
+	};
+	map.clear();
 }
 
-<* Free a `GitStatusResult` allocated with `LibcAllocator`. *>
-fn void free_git_status_result(GitStatusResult* res) {
-	if (!res) return;
-	LibcAllocator libc_alloc;
-	if (res.branch.ptr) res.branch.free(&libc_alloc);
-	if (res.active_path.ptr) res.active_path.free(&libc_alloc);
-	res.marks.free();
-	alloc::free(&libc_alloc, res);
+<*
+ Parse one line of `git status --porcelain` (such as ` M src/main.c3`, `?? new.c3`, or `R  old.c3 -> new.c3`) into
+ `rel_path_out` (slice into `line`) and `status_out`. Returns false for empty or malformed lines.
+*>
+fn bool parse_git_porcelain_line(String line, String* rel_path_out, GitFileStatus* status_out) {
+	if (line.len < 4) return false;
+	char x = line[0];
+	char y = line[1];
+	if (line[2] != ' ') return false;
+	String rest = line[3..].trim();
+	if (!rest.len) return false;
+	if (try arrow = rest.index_of(" -> ")) {
+		rest = rest[arrow + 4..].trim();
+	}
+	if (rest.len >= 2 && rest[0] == '"' && rest[^1] == '"') {
+		rest = rest[1..^2];
+	}
+	if (!rest.len) return false;
+
+	GitFileStatus st = CLEAN;
+	if (x == '?' && y == '?') {
+		st = UNTRACKED;
+	} else if (x == 'R' || y == 'R') {
+		st = RENAMED;
+	} else if (x == 'A' || y == 'A') {
+		st = ADDED;
+	} else if (x == 'D' || y == 'D') {
+		st = DELETED;
+	} else if (x == 'M' || y == 'M' || x == 'U' || y == 'U') {
+		st = MODIFIED;
+	} else {
+		return false;
+	}
+	*rel_path_out = rest;
+	*status_out = st;
+	return true;
 }
 
 <*
@@ -160,7 +185,6 @@ fn bool parse_output_location(String line, String* path_out, sz* line_out, sz* c
 	sz n = line.len;
 	for (sz i = 0; i < n; i++) {
 		if (line[i] != ':') continue;
-		// Check for a positive line number immediately after ':'.
 		sz d_start = i + 1;
 		sz d_end = d_start;
 		while (d_end < n && line[d_end] >= '0' && line[d_end] <= '9') d_end++;
@@ -169,7 +193,6 @@ fn bool parse_output_location(String line, String* path_out, sz* line_out, sz* c
 		if (catch ln) continue;
 		if (ln <= 0) continue;
 
-		// Walk backwards to find the start of the path token.
 		sz p_start = i;
 		while (p_start > 0 && is_path_token_char(line[p_start - 1])) p_start--;
 		if (p_start == i) continue;
@@ -213,6 +236,16 @@ fn void Workspace.clear_output(&self, Cx* cx) {
 	self.output_scroll = { };
 }
 
+<* Stop the currently running background task, if any. *>
+fn void Workspace.stop_running_task(&self, Cx* cx) {
+	if (!(ulong)self.tasks.task_proc) return;
+	cx.end_process(self.tasks.task_proc);
+	self.tasks.task_proc = (ProcessId)0;
+	self.tasks.task_running = false;
+	self.append_output("Task stopped");
+	self.set_status("Task stopped");
+}
+
 <* Set the Problems panel filter mode. *>
 fn void Workspace.set_problems_filter(&self, Cx* cx, ProblemsFilter filter) {
 	self.tasks.problems_filter = filter;
@@ -238,7 +271,10 @@ fn void Workspace.save_all(&self, Cx* cx) {
 <* Close every unmodified tab other than the active tab. *>
 fn void Workspace.close_other_tabs(&self, Cx* cx) {
 	if (self.pending != NONE || self.active < 0) return;
-	ulong keep_id = self.tabs[self.active].id;
+	close_tabs_except_id(self, cx, self.tabs[self.active].id);
+}
+
+fn void close_tabs_except_id(Workspace* self, Cx* cx, ulong keep_id) @private {
 	sz skipped_dirty = 0;
 	for (sz i = self.tabs.len() - 1; i >= 0; i--) {
 		if (self.tabs[i].id == keep_id) continue;
@@ -281,7 +317,12 @@ fn void Workspace.close_all_tabs(&self, Cx* cx) {
 fn void Workspace.copy_relative_path(&self, Cx* cx) {
 	Tab* tab = self.active_tab();
 	if (!tab || !tab.path.len) return;
-	String rel = display_path(tab.path, self.root_dir);
+	copy_tab_relative_path(self, cx, tab.path);
+}
+
+fn void copy_tab_relative_path(Workspace* self, Cx* cx, String tab_path) @private {
+	if (!tab_path.len) return;
+	String rel = display_path(tab_path, self.root_dir);
 	cx.copy(rel);
 	@pool() {
 		self.set_status(string::tformat("Copied %s", rel));
@@ -305,14 +346,14 @@ fn void Workspace.format_document(&self, Cx* cx) {
 	};
 }
 
-<* Run `c3ro -q test` in the background and append its output to the Output panel. *>
+<* Run `c3ro -q test` in the background, streaming its output to the Output panel. *>
 fn void Workspace.run_tests(&self, Cx* cx) {
 	if (self.pending != NONE) return;
 	String[3] argv = { "c3ro", "-q", "test" };
 	spawn_workspace_task(self, cx, "Run Tests", argv[..]);
 }
 
-<* Run `c3ro -q build` in the background and append its output to the Output panel. *>
+<* Run `c3ro -q build` in the background, streaming its output to the Output panel. *>
 fn void Workspace.run_build(&self, Cx* cx) {
 	if (self.pending != NONE) return;
 	String[3] argv = { "c3ro", "-q", "build" };
@@ -355,25 +396,47 @@ fn void Workspace.open_output_line(&self, Cx* cx, usz index) {
 	};
 }
 
-<* Kick off an async Git branch + active-file diff refresh when `tasks.git_enabled` and `root_dir` are set. *>
+<* Kick off streaming Git branch, file status, and active-file diff refreshes via `Cx.run_process`. *>
 fn void schedule_git_refresh(Workspace* self, Cx* cx) @private {
 	if (!self.tasks.git_enabled || !self.root_dir.len) return;
-	self.tasks.git_gen++;
-	LibcAllocator libc_alloc;
-	GitStatusJob job = {
-		.gen = self.tasks.git_gen,
-		.root_dir = self.root_dir.copy(&libc_alloc),
-		.active_path = self.active_path().len ? self.active_path()
-		.copy(&libc_alloc) : (String) { }, };
-	if (catch cx.spawn(&git_status_task, job)) {
-		if (job.root_dir.ptr) job.root_dir.free(&libc_alloc);
-		if (job.active_path.ptr) job.active_path.free(&libc_alloc);
+
+	if ((ulong)self.tasks.git_branch_proc) cx.end_process(self.tasks.git_branch_proc);
+	replace_string(&self.tasks.git_branch_pending, "");
+	String[4] branch_argv = { "git", "rev-parse", "--abbrev-ref", "HEAD" };
+	self.tasks.git_branch_proc = cx.run_process(
+		{ .args = branch_argv[..], .cwd = self.root_dir },
+		&Workspace.git_branch_output
+	) ?? (ProcessId)0;
+
+	if ((ulong)self.tasks.git_status_proc) cx.end_process(self.tasks.git_status_proc);
+	clear_git_status_map(&self.tasks.file_statuses_pending);
+	String[4] status_argv = { "git", "status", "--porcelain", "-uall" };
+	self.tasks.git_status_proc = cx.run_process(
+		{ .args = status_argv[..], .cwd = self.root_dir },
+		&Workspace.git_status_output
+	) ?? (ProcessId)0;
+
+	String active = self.active_path();
+	if ((ulong)self.tasks.git_diff_proc) cx.end_process(self.tasks.git_diff_proc);
+	self.tasks.git_diff_proc = (ProcessId)0;
+	self.tasks.git_diff_buf.clear();
+	replace_string(&self.tasks.git_diff_path, active);
+	if (active.len) {
+		String[5] diff_argv = { "git", "diff", "-U0", "--", active };
+		self.tasks.git_diff_proc = cx.run_process(
+			{ .args = diff_argv[..], .cwd = self.root_dir },
+			&Workspace.git_diff_output
+		) ?? (ProcessId)0;
 	}
 }
 
 fn void spawn_workspace_task(Workspace* self, Cx* cx, String title, String[] argv, String reload_path = "") @private {
-	self.tasks.task_gen++;
+	if ((ulong)self.tasks.task_proc) cx.end_process(self.tasks.task_proc);
+	self.tasks.task_proc = (ProcessId)0;
 	self.tasks.task_running = true;
+	replace_string(&self.tasks.task_title, title);
+	replace_string(&self.tasks.task_reload_path, reload_path);
+
 	if (!reload_path.len) {
 		self.dock.@change(cx ; kit::Dock* d) {
 			dock_show_panel(d, PANEL_OUTPUT);
@@ -384,153 +447,141 @@ fn void spawn_workspace_task(Workspace* self, Cx* cx, String title, String[] arg
 		self.set_status(string::tformat("Running %s…", title));
 	};
 
-	LibcAllocator libc_alloc;
-	TaskJob job = {
-		.gen = self.tasks.task_gen,
-		.title = title.copy(&libc_alloc),
-		.reload_path = reload_path.len ? reload_path.copy(&libc_alloc) : (String) { },
-	};
-	job.argv.init(&libc_alloc, argv.len);
-	foreach (arg : argv) job.argv.push(arg.copy(&libc_alloc));
-
-	// shortcut: qbui gap No streaming child-process helper in qbui, remove when qbui has it
-	if (catch err = cx.spawn(&run_task_worker, job)) {
-		if (job.title.ptr) job.title.free(&libc_alloc);
-		if (job.reload_path.ptr) job.reload_path.free(&libc_alloc);
-		foreach (a : job.argv) a.free(&libc_alloc);
-		job.argv.free();
+	ProcessId? id = cx.run_process({ .args = argv, .cwd = self.root_dir }, &Workspace.task_output);
+	if (catch err = id) {
 		self.tasks.task_running = false;
-		logging::error("cannot spawn task %s: %s", title, err);
-	}
-}
-
-fn WorkspaceMsg run_task_worker(TaskJob job) @private {
-	LibcAllocator libc_alloc;
-	defer {
-		if (job.title.ptr) job.title.free(&libc_alloc);
-		if (job.reload_path.ptr) job.reload_path.free(&libc_alloc);
-		foreach (a : job.argv) a.free(&libc_alloc);
-		job.argv.free();
-	}
-	TaskResult* res = alloc::new(&libc_alloc, TaskResult);
-	*res = {
-		.gen = job.gen,
-		.title = job.title.copy(&libc_alloc),
-		.reload_path = job.reload_path.len ? job.reload_path.copy(&libc_alloc) : (String) { },
-	};
-	@pool() {
-		int code = 0;
-		String? out = run_process_capture(&libc_alloc, job.argv.array_view(), &code);
-		if (catch out) {
-			res.start_failed = true;
-		} else {
-			res.output = out;
-			res.exit_code = code;
-		}
-	};
-	return { .kind = TASK_DONE, .task_result = res };
-}
-
-fn WorkspaceMsg git_status_task(GitStatusJob job) @private {
-	LibcAllocator libc_alloc;
-	defer {
-		if (job.root_dir.ptr) job.root_dir.free(&libc_alloc);
-		if (job.active_path.ptr) job.active_path.free(&libc_alloc);
-	}
-	GitStatusResult* res = alloc::new(&libc_alloc, GitStatusResult);
-	*res = {
-		.gen = job.gen,
-		.active_path = job.active_path.len ? job.active_path.copy(&libc_alloc) : (String) { },
-	};
-	res.marks.init(&libc_alloc);
-	@pool() {
-		int code = 0;
-		String[5] branch_cmd = { "git", "-C", job.root_dir, "rev-parse", "--abbrev-ref" };
-		String[6] full_branch = { branch_cmd[0], branch_cmd[1], branch_cmd[2], branch_cmd[3], branch_cmd[4], "HEAD" };
-		if (try br = run_process_capture(&libc_alloc, full_branch[..], &code)) {
-			if (code == 0) res.branch = br.trim().copy(&libc_alloc);
-			br.free(&libc_alloc);
-		}
-		if (res.branch.len && job.active_path.len) {
-			String[7] diff_cmd = { "git", "-C", job.root_dir, "diff", "-U0", "--", job.active_path };
-			if (try diff = run_process_capture(&libc_alloc, diff_cmd[..], &code)) {
-				if (code == 0) parse_unified_diff_hunks(diff, &res.marks);
-				diff.free(&libc_alloc);
-			}
-		}
-	};
-	return { .kind = GIT_STATUS_DONE, .git_result = res };
-}
-
-fn String? run_process_capture(Allocator allocator, String[] argv, int* exit_code_out) @private {
-	Process proc = process::spawn(argv, options: INHERIT_ENV | STDERR_TO_STDOUT)!;
-	defer (void)proc.destroy();
-	DString out;
-	out.init(allocator);
-	char[4096] buf;
-	while (out.len() < MAX_PROCESS_OUTPUT_BYTES) {
-		sz? n = proc.read_stdout(&buf[0], buf.len);
-		if (catch n) break;
-		if (n <= 0) break;
-		sz take = math::min(n, MAX_PROCESS_OUTPUT_BYTES - out.len());
-		out.append((String)buf[:take]);
-	}
-	int code = (int)(proc.join() ?? -1);
-	if (exit_code_out) *exit_code_out = code;
-	String copy = out.str_view().copy(allocator);
-	out.free();
-	return copy;
-}
-
-fn void apply_task_result(Workspace* self, Cx* cx, TaskResult* res) @private {
-	defer free_task_result(res);
-	if (!res) return;
-	if (res.gen == self.tasks.task_gen) self.tasks.task_running = false;
-	if (res.output.len) self.append_output(res.output);
-	@pool() {
-		if (res.start_failed) {
-			String msg = string::tformat("%s failed to start", res.title);
+		@pool() {
+			String msg = string::tformat("%s failed to start", title);
 			self.append_output(msg);
 			self.set_status(msg, is_error: true);
 			self.toaster.show(cx, { .title = msg, .kind = ERROR });
-			return;
-		}
-		if (res.exit_code == 0) {
-			if (res.reload_path.len) {
-				sz idx = find_tab_by_canonical_path(self, res.reload_path);
-				if (idx >= 0) (void)reload_tab_at(self, cx, idx, quiet: true);
-			}
-			String msg = string::tformat("%s succeeded", res.title);
-			self.set_status(msg);
-			self.toaster.show(cx, { .title = msg, .kind = SUCCESS, .duration = qbui::ms(2000) });
-		} else {
-			String msg = string::tformat("%s failed (exit %d)", res.title, res.exit_code);
-			self.append_output(msg);
-			self.set_status(msg, is_error: true);
-			self.toaster.show(
-				cx,
-				{
-					.title = msg,
-					.kind = ERROR,
-					.action = "Output",
-					.on_action = cx.handler(&Workspace.show_output),
-				}
-			);
-		}
-	};
+		};
+		logging::error("cannot run task %s: %s", title, err);
+		return;
+	}
+	self.tasks.task_proc = id;
 }
 
-fn void apply_git_status_result(Workspace* self, Cx* cx, GitStatusResult* res) @private {
-	defer free_git_status_result(res);
-	if (!res || res.gen != self.tasks.git_gen) return;
-	replace_string(&self.tasks.git_branch, res.branch);
-	if (res.active_path.len) {
-		sz idx = find_tab_by_canonical_path(self, res.active_path);
-		if (idx >= 0 && self.tabs[idx].syntax) {
-			self.tabs[idx].syntax.git_marks.clear();
-			foreach (m : res.marks) self.tabs[idx].syntax.git_marks.push(m);
-			self.tabs[idx].editor.notify(cx);
-		}
+<* Receive streamed lines and completion from a background workspace task or formatter. *>
+fn void Workspace.task_output(&self, Cx* cx, ProcessOutput output) {
+	if (output.id != self.tasks.task_proc) return cx.skip_render();
+	switch (output.kind) {
+		case STDOUT:
+		case STDERR:
+			self.append_output(output.text);
+		case EXITED:
+			self.tasks.task_proc = (ProcessId)0;
+			self.tasks.task_running = false;
+			@pool() {
+				String title = self.tasks.task_title.len ? self.tasks.task_title.tcopy() : "Task";
+				String reload_path = self.tasks.task_reload_path.tcopy();
+				if (output.exit_code == 0) {
+					if (reload_path.len) {
+						sz idx = find_tab_by_canonical_path(self, reload_path);
+						if (idx >= 0) (void)reload_tab_at(self, cx, idx, quiet: true);
+					}
+					String msg = string::tformat("%s succeeded", title);
+					self.set_status(msg);
+					self.toaster.show(cx, { .title = msg, .kind = SUCCESS, .duration = qbui::ms(2000) });
+				} else {
+					String msg = string::tformat("%s failed (exit %d)", title, output.exit_code);
+					self.append_output(msg);
+					self.set_status(msg, is_error: true);
+					self.toaster.show(
+						cx,
+						{
+							.title = msg,
+							.kind = ERROR,
+							.action = "Output",
+							.on_action = cx.handler(&Workspace.show_output),
+						}
+					);
+				}
+			};
+	}
+}
+
+<* Receive output from `git rev-parse --abbrev-ref HEAD`. *>
+fn void Workspace.git_branch_output(&self, Cx* cx, ProcessOutput output) {
+	if (output.id != self.tasks.git_branch_proc) return cx.skip_render();
+	switch (output.kind) {
+		case STDOUT:
+			String trimmed = output.text.trim();
+			if (trimmed.len && !self.tasks.git_branch_pending.len) {
+				replace_string(&self.tasks.git_branch_pending, trimmed);
+			}
+			cx.skip_render();
+		case STDERR:
+			cx.skip_render();
+		case EXITED:
+			self.tasks.git_branch_proc = (ProcessId)0;
+			if (output.exit_code == 0) {
+				replace_string(&self.tasks.git_branch, self.tasks.git_branch_pending);
+			} else {
+				replace_string(&self.tasks.git_branch, "");
+			}
+			replace_string(&self.tasks.git_branch_pending, "");
+	}
+}
+
+<* Receive output from `git status --porcelain -uall` and refresh file-tree Git decorations. *>
+fn void Workspace.git_status_output(&self, Cx* cx, ProcessOutput output) {
+	if (output.id != self.tasks.git_status_proc) return cx.skip_render();
+	switch (output.kind) {
+		case STDOUT:
+			String rel;
+			GitFileStatus st;
+			if (parse_git_porcelain_line(output.text, &rel, &st) && self.root_dir.len) {
+				@pool() {
+					if (try base = path::tnew(self.root_dir)) {
+						if (try full = base.tappend(rel)) {
+							String key = canonical_file_key(mem, (String)full);
+							if (try existing = self.tasks.file_statuses_pending.get(key)) {
+								self.tasks.file_statuses_pending.set(key, st);
+								key.free(mem);
+							} else {
+								self.tasks.file_statuses_pending.set(key, st);
+							}
+						}
+					}
+				};
+			}
+			cx.skip_render();
+		case STDERR:
+			cx.skip_render();
+		case EXITED:
+			self.tasks.git_status_proc = (ProcessId)0;
+			clear_git_status_map(&self.tasks.file_statuses);
+			if (output.exit_code == 0) {
+				self.tasks.file_statuses_pending.@each(; String k, GitFileStatus v) {
+					self.tasks.file_statuses.set(k.copy(mem), v);
+				};
+			}
+			clear_git_status_map(&self.tasks.file_statuses_pending);
+			self.tree.notify(cx);
+	}
+}
+
+<* Receive output from `git diff -U0` for the active file and update its gutter marks. *>
+fn void Workspace.git_diff_output(&self, Cx* cx, ProcessOutput output) {
+	if (output.id != self.tasks.git_diff_proc) return cx.skip_render();
+	switch (output.kind) {
+		case STDOUT:
+			self.tasks.git_diff_buf.append_string(output.text);
+			self.tasks.git_diff_buf.append_char('\n');
+			cx.skip_render();
+		case STDERR:
+			cx.skip_render();
+		case EXITED:
+			self.tasks.git_diff_proc = (ProcessId)0;
+			if (output.exit_code == 0 && self.tasks.git_diff_path.len) {
+				sz idx = find_tab_by_canonical_path(self, self.tasks.git_diff_path);
+				if (idx >= 0 && self.tabs[idx].syntax) {
+					parse_unified_diff_hunks(self.tasks.git_diff_buf.str_view(), &self.tabs[idx].syntax.git_marks);
+					self.tabs[idx].editor.notify(cx);
+				}
+			}
+			self.tasks.git_diff_buf.clear();
 	}
 }
 
@@ -569,6 +620,7 @@ fn void render_virtualized_output_panel(Workspace* self, Cx* cx, Theme* t) @priv
 				kit::button(cx, "Run Tests", cx.on_click(&Workspace.run_tests), GHOST, icon: qbui::icon(Lucide.PLAY));
 				kit::button(cx, "Build", cx.on_click(&Workspace.run_build), GHOST);
 				if (self.tasks.task_running) {
+					kit::button(cx, "Stop", cx.on_click(&Workspace.stop_running_task), GHOST);
 					cx.text("Running…", { .color = t.primary, .font_size = t.font_size.sm, .nowrap = true });
 				}
 			};

@@ -19,16 +19,12 @@ const sz MAX_HOVER_LINE_CHARS = 84;
 enum WorkspaceMsgKind {
 	SYNC_LSP_DOCS, // debounced didChange flush for dirty C3 tabs
 	PROJECT_SEARCH_DONE, // completed workspace-wide text search result
-	TASK_DONE, // completed background task or formatter run
-	GIT_STATUS_DONE, // completed background Git branch and active-file diff refresh
 }
 
 <* Message delivered to `Workspace.update` by background tasks and debounce timers. *>
 struct WorkspaceMsg {
 	WorkspaceMsgKind kind;
 	ProjectSearchResult* search_result; // LibcAllocator-owned payload for PROJECT_SEARCH_DONE
-	TaskResult* task_result; // LibcAllocator-owned payload for TASK_DONE
-	GitStatusResult* git_result; // LibcAllocator-owned payload for GIT_STATUS_DONE
 }
 
 <* Workspace-level C3 language server session and cached diagnostics. *>
@@ -183,10 +179,6 @@ fn void Workspace.update(&self, Cx* cx, WorkspaceMsg msg) {
 			cx.skip_render();
 		case PROJECT_SEARCH_DONE:
 			apply_project_search_result(self, msg.search_result);
-		case TASK_DONE:
-			apply_task_result(self, cx, msg.task_result);
-		case GIT_STATUS_DONE:
-			apply_git_status_result(self, cx, msg.git_result);
 	}
 }
 

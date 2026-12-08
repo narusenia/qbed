@@ -198,7 +198,6 @@ fn entity::Handle{Workspace} create_workspace(
 		.watch_settings = watch_settings,
 		.watch_workspace = watch_workspace,
 		.fs = { .input = entity::create(app, fs_tf) },
-		.tasks = { .git_enabled = enable_git },
 		.follows_system_theme = true,
 	};
 	ws.tabs.init(mem);
@@ -208,6 +207,7 @@ fn entity::Handle{Workspace} create_workspace(
 	ws.palette_workspace_symbols.init(mem);
 	ws.palette_definitions.init(mem);
 	ws.nav.init();
+	ws.tasks.init(enable_git);
 	ws.search.matches.init(mem);
 	ws.output.init(mem);
 	ws.output_lines.init(mem);
