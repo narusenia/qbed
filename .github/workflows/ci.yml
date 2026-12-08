@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      # the libraries qbui's Linux backend links, and the fonts the tests measure with
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libvulkan1 libx11-6 fontconfig fonts-dejavu-core dbus
+      - run: mise run test
+        shell: bash
