@@ -986,6 +986,11 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case MOVE_LINE_UP: self.move_lines(cx, -1);
 		case MOVE_LINE_DOWN: self.move_lines(cx, 1);
 		case DUPLICATE_LINE: self.duplicate_line(cx);
+		case DELETE_LINE: self.delete_lines(cx);
+		case JOIN_LINES: self.join_lines(cx);
+		case SORT_LINES_ASC: self.sort_lines(cx, descending: false);
+		case SORT_LINES_DESC: self.sort_lines(cx, descending: true);
+		case TOGGLE_LINE_ENDINGS: self.toggle_line_endings(cx);
 		case SELECT_NEXT_OCCURRENCE: self.select_next_occurrence(cx);
 		case INDENT_LINES: self.indent_lines(cx, outdent: false);
 		case OUTDENT_LINES: self.indent_lines(cx, outdent: true);
@@ -2230,6 +2235,7 @@ fn void render_status_bar(
 			}
 			if (e) {
 				CaretPosition pos = caret_position(e);
+				SelectionStats sel = selection_stats(e);
 				kit::@tooltip(cx, "Go to Line") {
 					cx.@div(pill, cx.on_click(&Workspace.open_go_to_line)) {
 						if (e.selections.len() > 1) {
@@ -2238,6 +2244,23 @@ fn void render_status_bar(
 								pos.line,
 								pos.column,
 								e.selections.len(),
+								style: { .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
+							);
+						} else if (sel.bytes > 0 && sel.lines > 1) {
+							cx.textf(
+								"Ln %d, Col %d (%d lines, %d sel)",
+								pos.line,
+								pos.column,
+								sel.lines,
+								sel.bytes,
+								style: { .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
+							);
+						} else if (sel.bytes > 0) {
+							cx.textf(
+								"Ln %d, Col %d (%d sel)",
+								pos.line,
+								pos.column,
+								sel.bytes,
 								style: { .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
 							);
 						} else {
@@ -2256,8 +2279,27 @@ fn void render_status_bar(
 					active.syntax.tree.language.display_name,
 					{ .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
 				);
+				bool crlf = buffer_has_crlf(&e.buffer.text);
+				kit::@tooltip(cx, "Toggle Line Endings (LF / CRLF)") {
+					cx.@div(pill, cx.on_click(&Workspace.toggle_line_endings)) {
+						cx.text(
+							crlf ? "CRLF" : "LF",
+							{ .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
+						);
+					};
+				};
 			}
 			if (self.settings) {
+				kit::@tooltip(cx, "Toggle Spaces / Tabs Indentation") {
+					cx.@div(pill, cx.on_click(&Workspace.toggle_insert_spaces)) {
+						cx.textf(
+							"%s: %d",
+							self.settings.editor.insert_spaces ? "Spaces" : "Tabs",
+							self.settings.editor.tab_width,
+							style: { .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
+						);
+					};
+				};
 				kit::@tooltip(cx, "Cycle Show Whitespace") {
 					cx.@div(pill, cx.on_click(&Workspace.cycle_whitespace)) {
 						cx.textf(

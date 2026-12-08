@@ -272,3 +272,76 @@ fn void editor_settings_json_session_persistence_and_multi_file_cli_work() {
 		test::eq(loaded.tabs[1].caret, 12);
 	};
 }
+
+fn void delete_line_join_lines_sort_lines_line_endings_and_status_pills_work() {
+	App app;
+	defer app.free();
+	WorkspaceHandle ws = qbed_actions_test::@open_actions_ws(&app, path: "demo.c3", text: "cherry\n  apple\nbanana\n");
+	kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
+
+	// Sort whole file ascending (preserving trailing newline).
+	ws.@update(&app ; cx, w) {
+		w.sort_lines(cx, descending: false);
+	};
+	app.step();
+	@pool() {
+		test::eq(ed.text(tmem), "  apple\nbanana\ncherry\n");
+	};
+
+	// Sort whole file descending.
+	ws.@update(&app ; cx, w) {
+		w.sort_lines(cx, descending: true);
+	};
+	app.step();
+	@pool() {
+		test::eq(ed.text(tmem), "cherry\nbanana\n  apple\n");
+	};
+
+	// Join lines merges line 2 ("banana") and line 3 ("  apple") with one space.
+	ed.select(7, 7);
+	app.step();
+	app.press("alt+j");
+	@pool() {
+		test::eq(ed.text(tmem), "cherry\nbanana apple\n");
+	};
+
+	// Delete Line removes line 1 ("cherry\n") via primary+shift+k and is single-step undoable.
+	ed.select(0, 0);
+	app.step();
+	app.press("primary+shift+k");
+	@pool() {
+		test::eq(ed.text(tmem), "banana apple\n");
+	};
+	app.press("primary+z");
+	@pool() {
+		test::eq(ed.text(tmem), "cherry\nbanana apple\n");
+	};
+
+	// Selection stats appear in the status bar when text is selected.
+	ws.get(&app)!!.active_editor().@change(&app ; e) {
+		e.select(0, 6);
+	};
+	app.step();
+	test::@check(qbui::find_text(app.root_tree(), "Ln 1, Col 7 (6 sel)") != null);
+
+	// Line-ending pill shows LF and converts to CRLF and back on click.
+	Element* lf_pill = qbui::find_text(app.root_tree(), "LF");
+	test::@check(lf_pill != null);
+	app.click_element(lf_pill);
+	@pool() {
+		test::eq(ed.text(tmem), "cherry\r\nbanana apple\r\n");
+	};
+	Element* crlf_pill = qbui::find_text(app.root_tree(), "CRLF");
+	test::@check(crlf_pill != null);
+	app.click_element(crlf_pill);
+	@pool() {
+		test::eq(ed.text(tmem), "cherry\nbanana apple\n");
+	};
+
+	// Indentation pill toggles between Tabs and Spaces.
+	Element* indent_pill = qbui::find_text(app.root_tree(), "Tabs: 4");
+	test::@check(indent_pill != null);
+	app.click_element(indent_pill);
+	test::@check(ws.get(&app)!!.settings.editor.insert_spaces);
+	test::@check(qbui::find_text(app.root_tree(), "Spaces: 4") != null);
+}

@@ -1,6 +1,6 @@
 // Whitespace/tab visualization overlay, code editing actions (comment, line move/duplicate, multi-caret, indent), and editor zoom/settings helpers.
 module qbed;
-import qbed::syntax, qbui, qbui::entity, qbui::kit, rope, std::collections::list, std::math;
+import qbed::syntax, qbui, qbui::entity, qbui::kit, rope, std::collections::list, std::math, std::sort;
 
 <* Minimum and maximum editor code font size in logical pixels. *>
 const float MIN_EDITOR_FONT_SIZE = 8;
@@ -329,6 +329,208 @@ fn void Workspace.trim_trailing_whitespace(&self, Cx* cx) {
 	@pool() {
 		self.set_status(string::tformat("Trimmed trailing whitespace on %d %s", count, count == 1 ? "line" : "lines"));
 	};
+}
+
+<* Delete the active line (or every line spanned by the primary selection) in one undoable edit. *>
+fn void Workspace.delete_lines(&self, Cx* cx) {
+	if (self.pending != NONE || self.active < 0) return;
+	Tab* tab = self.active_tab();
+	if (!tab) return;
+	tab.editor.@change(cx ; kit::Editor* e) {
+		rope::Rope* r = &e.buffer.text;
+		if (!r.len()) return;
+		sz[2] span = selected_line_span(e);
+		sz first = span[0];
+		sz last = span[1];
+		sz line_count = r.line_count();
+		sz from = r.line_start(first);
+		sz to = last + 1 < line_count ? r.line_start(last + 1) : r.len();
+		if (last + 1 >= line_count && first > 0) from--;
+		replace_range_undoable(e, from, to, "", keep_selection: false);
+		sz target_line = math::min(first, e.buffer.text.line_count() - 1);
+		sz next_caret = math::min(e.buffer.text.line_start(target_line), e.buffer.text.len());
+		e.select(next_caret, next_caret);
+	};
+	lsp_on_editor_changed(self, cx, tab);
+}
+
+<*
+ Join the current line with the next line (or join all lines spanned by a multi-line selection) in one undoable edit.
+*>
+fn void Workspace.join_lines(&self, Cx* cx) {
+	if (self.pending != NONE || self.active < 0) return;
+	Tab* tab = self.active_tab();
+	if (!tab) return;
+	tab.editor.@change(cx ; kit::Editor* e) {
+		rope::Rope* r = &e.buffer.text;
+		sz[2] span = selected_line_span(e);
+		sz first = span[0];
+		sz last = span[1];
+		if (first == last && last + 1 < r.line_count()) last++;
+		if (first >= last) return;
+		@pool() {
+			DString joined;
+			joined.tinit();
+			for (sz ln = first; ln <= last; ln++) {
+				String s = line_slice(r, ln);
+				if (s.len && s[^1] == '\r') s = s[..^2];
+				if (ln == first) {
+					sz end = s.len;
+					while (end > 0 && (s[end - 1] == ' ' || s[end - 1] == '\t')) end--;
+					joined.append_string(s[:end]);
+				} else {
+					sz start = 0;
+					while (start < s.len && (s[start] == ' ' || s[start] == '\t')) start++;
+					sz end = s.len;
+					while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t')) end--;
+					if (end > start) {
+						if (joined.len() > 0) joined.append_char(' ');
+						joined.append_string(s[start..end - 1]);
+					}
+				}
+			}
+			sz from = r.line_start(first);
+			sz to = line_end_offset(r, last);
+			replace_range_undoable(e, from, to, joined.str_view(), keep_selection: false);
+		};
+	};
+	lsp_on_editor_changed(self, cx, tab);
+}
+
+fn int compare_lines_ci(String a, String b) @private {
+	sz n = math::min(a.len, b.len);
+	for (sz i = 0; i < n; i++) {
+		char ca = a[i];
+		char cb = b[i];
+		if (ca >= 'A' && ca <= 'Z') ca += 32;
+		if (cb >= 'A' && cb <= 'Z') cb += 32;
+		if (ca != cb) return ca < cb ? -1 : 1;
+	}
+	if (a.len != b.len) return a.len < b.len ? -1 : 1;
+	for (sz i = 0; i < n; i++) {
+		if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+	}
+	return 0;
+}
+
+<* Sort selected lines (or the whole buffer when no multi-line selection exists) ascending or descending. *>
+fn void Workspace.sort_lines(&self, Cx* cx, bool descending) {
+	if (self.pending != NONE || self.active < 0) return;
+	Tab* tab = self.active_tab();
+	if (!tab) return;
+	sz sorted_count = 0;
+	tab.editor.@change(cx ; kit::Editor* e) {
+		rope::Rope* r = &e.buffer.text;
+		sz total_lines = r.line_count();
+		if (total_lines <= 1) return;
+		sz[2] span = selected_line_span(e);
+		sz first = span[0];
+		sz last = span[1];
+		bool whole_file = first == last;
+		if (whole_file) {
+			first = 0;
+			last = total_lines - 1;
+			// Keep a trailing newline's empty final line outside the sort range.
+			if (last > 0 && r.len() > 0 && r.byte_at(r.len() - 1) == '\n') last--;
+		}
+		if (last <= first) return;
+		@pool() {
+			List{String} lines;
+			lines.tinit(last - first + 1);
+			for (sz ln = first; ln <= last; ln++) lines.push(line_slice(r, ln));
+			if (descending) {
+				sort::quicksort(&lines, fn int (String a, String b) => compare_lines_ci(b, a));
+			} else {
+				sort::quicksort(&lines, fn int (String a, String b) => compare_lines_ci(a, b));
+			}
+			DString out;
+			out.tinit();
+			foreach (i, s : lines) {
+				if (i > 0) out.append_char('\n');
+				out.append_string(s);
+			}
+			sz from = r.line_start(first);
+			sz to = line_end_offset(r, last);
+			replace_range_undoable(e, from, to, out.str_view(), keep_selection: !whole_file);
+			sorted_count = lines.len();
+		};
+	};
+	if (sorted_count > 0) {
+		lsp_on_editor_changed(self, cx, tab);
+		@pool() {
+			self.set_status(string::tformat("Sorted %d lines", sorted_count));
+		};
+	}
+}
+
+<* Detect whether `r` uses CRLF (`\r\n`) line endings by inspecting the first newline within 64 KiB. *>
+fn bool buffer_has_crlf(rope::Rope* r) {
+	if (!r || !r.len()) return false;
+	sz limit = math::min(r.len(), (sz)(64 * 1024));
+	@pool() {
+		String prefix = r.copy(tmem, 0, limit);
+		for (sz i = 0; i < prefix.len; i++) {
+			if (prefix[i] == '\n') return i > 0 && prefix[i - 1] == '\r';
+		}
+	};
+	return false;
+}
+
+<* Return a copy of `text` with all line endings normalized to CRLF (`to_crlf`) or LF. *>
+fn String convert_line_endings_text(Allocator allocator, String text, bool to_crlf) {
+	DString out;
+	out.init(allocator, text.len + (to_crlf ? 32 : 0));
+	for (sz i = 0; i < text.len; i++) {
+		char c = text[i];
+		if (c == '\r') {
+			if (i + 1 < text.len && text[i + 1] == '\n') i++;
+			out.append_string(to_crlf ? "\r\n" : "\n");
+		} else if (c == '\n') {
+			out.append_string(to_crlf ? "\r\n" : "\n");
+		} else {
+			out.append_char(c);
+		}
+	}
+	return out.str_view();
+}
+
+<* Toggle the active buffer's line endings between LF and CRLF in one undoable edit. *>
+fn void Workspace.toggle_line_endings(&self, Cx* cx) {
+	if (self.pending != NONE || self.active < 0) return;
+	Tab* tab = self.active_tab();
+	if (!tab) return;
+	bool to_crlf = false;
+	@pool() {
+		kit::Editor* ed = tab.editor.get(cx)!!;
+		to_crlf = !buffer_has_crlf(&ed.buffer.text);
+		String converted = convert_line_endings_text(tmem, ed.text(tmem), to_crlf);
+		tab.editor.@change(cx ; kit::Editor* e) {
+			sz old_caret = e.caret();
+			replace_range_undoable(e, 0, e.buffer.text.len(), converted, keep_selection: false);
+			sz clamped = math::min(old_caret, e.buffer.text.len());
+			e.select(clamped, clamped);
+		};
+	};
+	lsp_on_editor_changed(self, cx, tab);
+	self.set_status(to_crlf ? "Converted line endings to CRLF" : "Converted line endings to LF");
+}
+
+<* Byte and line span of the primary selection for status bar display. *>
+struct SelectionStats {
+	sz bytes;
+	sz lines;
+}
+
+<* Compute byte and line counts of the primary selection in `ed`, or zeros when collapsed. *>
+fn SelectionStats selection_stats(kit::Editor* ed) {
+	if (!ed || !ed.selections.len()) return { };
+	kit::Selection sel = ed.selection();
+	sz lo = math::min(sel.anchor, sel.caret);
+	sz hi = math::max(sel.anchor, sel.caret);
+	if (hi <= lo) return { };
+	sz first_line = ed.buffer.text.line_of(lo);
+	sz last_line = ed.buffer.text.line_of(hi > lo ? hi - 1 : lo);
+	return { .bytes = hi - lo, .lines = last_line - first_line + 1 };
 }
 
 <* Cycle whitespace visualization (`Off` -> `Tabs & Trailing` -> `All Whitespace` -> `Off`). *>
