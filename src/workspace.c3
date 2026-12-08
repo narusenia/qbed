@@ -1081,6 +1081,7 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case NAVIGATE_FORWARD: self.navigate_forward(cx);
 		case TRIGGER_COMPLETION: self.trigger_completion(cx);
 		case GO_TO_DEFINITION: self.go_to_definition(cx);
+		case FIND_REFERENCES: self.find_references(cx);
 		case SHOW_HOVER: self.show_hover(cx);
 		case NEXT_DIAGNOSTIC: self.next_diagnostic(cx);
 		case FORMAT_DOCUMENT: self.format_document(cx);

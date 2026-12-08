@@ -153,6 +153,7 @@ fn String run_workspace_lsp_scenario() {
 			if (!got_hover) return "editor hover popup did not open after pointer dwell".copy(mem);
 			kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
 			if (!ed.hover_text.contains("add_one")) return "hover text did not mention add_one".copy(mem);
+			if (!qbui::is_sorted(ed.hover_runs)) return "hover TextRuns were not sorted".copy(mem);
 			if (!find_text_containing(app.root_tree(), "Adds one to n.")) {
 				return "hover popup did not render doc comment".copy(mem);
 			}
@@ -328,7 +329,7 @@ fn String run_workspace_lsp_scenario() {
 }
 
 module qbed_lsp_test @test;
-import qbui::kit::lsp, qbed, qbui, qbui::entity, qbui::kit, rope, std::io::file, std::io::path, std::os::env, std::thread, std::time;
+import qbui::kit::lsp, qbed, qbed::syntax, qbui, qbui::entity, qbui::kit, rope, std::collections::list, std::io::file, std::io::path, std::os::env, std::thread, std::time;
 
 fn void completion_kind_icons_map_lsp_symbol_kinds() {
 	test::eq(qbed::completion_kind_icon(3).svg, qbui::icon(Lucide.SQUARE_FUNCTION).svg);
@@ -366,4 +367,30 @@ fn void workspace_lsp_shows_gutter_diagnostics_completion_hover_and_cross_file_d
 	String failure = qbed_lsp_test::run_workspace_lsp_scenario();
 	defer if (failure.len) failure.free(mem);
 	test::@check(failure.len == 0, "%s", failure);
+}
+
+fn void styled_hover_formatter_applies_monospace_font_and_syntax_colors_to_code_blocks() {
+	qbed::syntax::SyntaxEngine engine;
+	engine.init(mem);
+	defer engine.free();
+	Theme dark = qbed::DARK_THEME;
+	qbed::syntax::SyntaxPalette pal = qbed::syntax_palette(&dark);
+
+	String md = "```c3\nfn int add_one(int n)\n```\n\nAdds one to n.";
+	@pool() {
+		List{TextRun} runs;
+		runs.tinit();
+		String text = qbed::format_hover_styled(tmem, md, (FontId)7, &dark, &engine, &pal, &runs);
+		test::@check(text.contains("fn int add_one(int n)"));
+		test::@check(text.contains("Adds one to n."));
+		test::@check(qbui::is_sorted(runs.array_view()));
+		bool saw_code_font = false;
+		bool saw_syntax_color = false;
+		foreach (r : runs) {
+			if (r.font == (FontId)7) saw_code_font = true;
+			if (r.font == (FontId)7 && r.color == pal.keyword) saw_syntax_color = true;
+		}
+		test::@check(saw_code_font, "expected monospace FontId on fenced hover code block");
+		test::@check(saw_syntax_color, "expected C3 syntax keyword color on fenced hover code block");
+	};
 }

@@ -17,7 +17,6 @@ const sz MAX_HOVER_LINE_CHARS = 84;
 
 <* Kind of asynchronous message delivered to `Workspace.update`. *>
 enum WorkspaceMsgKind {
-	LSP_FRAME, // one Content-Length framed payload (or empty on EOF) read by Handle.spawn
 	SYNC_LSP_DOCS, // debounced didChange flush for dirty C3 tabs
 	PROJECT_SEARCH_DONE, // completed workspace-wide text search result
 	TASK_DONE, // completed background task or formatter run
@@ -27,24 +26,15 @@ enum WorkspaceMsgKind {
 <* Message delivered to `Workspace.update` by background tasks and debounce timers. *>
 struct WorkspaceMsg {
 	WorkspaceMsgKind kind;
-	ulong session; // matches `LspState.session` for LSP_FRAME
-	String raw_frame; // LibcAllocator-owned raw JSON payload (empty on EOF)
 	ProjectSearchResult* search_result; // LibcAllocator-owned payload for PROJECT_SEARCH_DONE
 	TaskResult* task_result; // LibcAllocator-owned payload for TASK_DONE
 	GitStatusResult* git_result; // LibcAllocator-owned payload for GIT_STATUS_DONE
-}
-
-<* Input passed to the `Handle.spawn` worker that reads one framed LSP message from stdout. *>
-struct LspReadJob {
-	lsp::LspClient* client;
-	ulong session;
 }
 
 <* Workspace-level C3 language server session and cached diagnostics. *>
 struct LspState {
 	bool enabled; // false when tests opt out of spawning ccu-lsp
 	lsp::LspClient* client; // null until started or after stop
-	ulong session; // incremented each start/stop to ignore stale task replies
 	String root_dir; // heap path the running client was initialized with
 	bool start_failed; // avoids repeated spawn attempts when ccu-lsp is absent
 	ulong status_toast; // active LOADING toast id while ccu-lsp initializes; 0 = none
@@ -55,6 +45,7 @@ struct LspState {
 	ulong completion_tab_id;
 	long definition_req_id;
 	ulong definition_tab_id;
+	long references_req_id;
 	long hover_req_id;
 	ulong hover_tab_id;
 }
@@ -159,36 +150,33 @@ fn lsp::Position offset_to_lsp_position(rope::Rope* r, sz offset) {
 <* Stop the C3 language server before `App.free` joins background tasks. *>
 fn void Workspace.stop(&self) => self.stop_lsp();
 
-<* Shut down the running C3 language server so any in-flight `Handle.spawn` stdout reader unblocks and finishes. *>
+<* Shut down the running C3 language server cleanly. *>
 fn void Workspace.stop_lsp(&self) {
-	self.lsp.session++;
 	if (self.lsp.client) {
 		self.lsp.client.stop();
 		self.lsp.client = null;
 	}
 }
 
-<* Handle messages delivered by `Handle.spawn` LSP reader tasks and debounce timers. *>
+<* Receive stdout/stderr/exit events from the `lsp::run` child process and apply decoded LSP events. *>
+fn void Workspace.lsp_output(&self, Cx* cx, ProcessOutput output) {
+	if (!self.lsp.client) return cx.skip_render();
+	List{lsp::LspEvent} events;
+	events.init(mem);
+	defer events.free();
+
+	bool produced = self.lsp.client.receive(output, &events);
+	foreach (&ev : events) {
+		apply_lsp_event(self, cx, ev);
+		ev.free(mem);
+	}
+	if (output.kind == EXITED) self.stop_lsp();
+	if (!produced && output.kind != EXITED) cx.skip_render();
+}
+
+<* Handle messages delivered by background tasks and debounce timers. *>
 fn void Workspace.update(&self, Cx* cx, WorkspaceMsg msg) {
 	switch (msg.kind) {
-		case LSP_FRAME:
-			if (msg.session != self.lsp.session || !self.lsp.client) {
-				lsp::free_raw_frame(msg.raw_frame);
-				cx.skip_render();
-				return;
-			}
-			bool eof = !msg.raw_frame.len;
-			List{lsp::LspEvent} events;
-			events.init(mem);
-			defer events.free();
-
-			bool produced = self.lsp.client.process_frame(msg.raw_frame, &events);
-			foreach (&ev : events) {
-				apply_lsp_event(self, cx, ev);
-				ev.free(mem);
-			}
-			if (!eof && self.lsp.client) spawn_next_lsp_read(self, cx);
-			if (!produced) cx.skip_render();
 		case SYNC_LSP_DOCS:
 			self.lsp.sync_timer = (TimerId)0;
 			lsp_flush_dirty_tabs(self, cx);
@@ -249,6 +237,30 @@ fn void Workspace.hover_asked(&self, Cx* cx, ulong tab_id) {
 	if (ed.hover_at < 0) return cx.skip_render();
 	request_tab_hover(self, cx, tab, ed.hover_at);
 	cx.skip_render();
+}
+
+<* Request `textDocument/references` at the active C3 editor's caret and open the location picker. *>
+fn void Workspace.find_references(&self, Cx* cx) {
+	if (self.pending != NONE || self.palette_open(cx)) return;
+	Tab* tab = self.active_tab();
+	if (!tab || !is_lsp_tab(tab)) {
+		self.set_status("Find References requires a saved .c3 file");
+		return;
+	}
+	lsp_ensure_started(self, cx, tab.path);
+	if (!self.lsp.client || !self.lsp.client.is_ready()) {
+		self.set_status("C3 language server is not running", is_error: true);
+		return;
+	}
+	lsp_sync_tab_now(self, cx, tab);
+	kit::Editor* ed = tab.editor.get(cx)!!;
+	lsp::Position pos = offset_to_lsp_position(&ed.buffer.text, ed.caret());
+	@pool() {
+		String uri = lsp::path_to_uri(tmem, tab.path);
+		if (try req_id = self.lsp.client.request_references(uri, pos)) {
+			self.lsp.references_req_id = req_id;
+		}
+	};
 }
 
 <* Request `textDocument/definition` at the active C3 editor's caret and jump to the result across files. *>
@@ -383,7 +395,7 @@ fn void lsp_ensure_started(Workspace* self, Cx* cx, String hint_path = "") @priv
 
 	@pool() {
 		String root = find_c3_project_root(tmem, target_path, self.root_dir);
-		lsp::LspClient*? client = lsp::start({ "ccu-lsp" }, root, mem);
+		lsp::LspClient*? client = lsp::run(cx, { "ccu-lsp" }, root, &Workspace.lsp_output, allocator: mem);
 		if (catch err = client) {
 			self.lsp.start_failed = true;
 			logging::warn("cannot start ccu-lsp: %s", err);
@@ -402,7 +414,6 @@ fn void lsp_ensure_started(Workspace* self, Cx* cx, String hint_path = "") @priv
 			return;
 		}
 		self.lsp.client = client;
-		self.lsp.session++;
 		replace_string(&self.lsp.root_dir, root);
 		String label = root.len ? file_name(root) : "workspace";
 		self.lsp.status_toast = self.toaster.show(
@@ -411,19 +422,7 @@ fn void lsp_ensure_started(Workspace* self, Cx* cx, String hint_path = "") @priv
 		);
 		logging::info("started ccu-lsp for %s", root.len ? root : "(no root)");
 		self.append_output(string::tformat("started ccu-lsp for %s", root.len ? root : "(no root)"));
-		spawn_next_lsp_read(self, cx);
 	};
-}
-
-fn WorkspaceMsg read_lsp_frame_task(LspReadJob job) @private {
-	return { .kind = LSP_FRAME, .session = job.session, .raw_frame = job.client.read_next_frame() };
-}
-
-fn void spawn_next_lsp_read(Workspace* self, Cx* cx) @private {
-	if (!self.lsp.client) return;
-	if (catch err = cx.spawn(&read_lsp_frame_task, (LspReadJob) { self.lsp.client, self.lsp.session })) {
-		logging::error("cannot spawn LSP reader task: %s", err);
-	}
 }
 
 fn void lsp_restart_for_root(Workspace* self, Cx* cx) @private {
@@ -614,6 +613,9 @@ fn void apply_lsp_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 				self.append_output(string::tformat("ccu-lsp request %d error: %s", ev.request_id, ev.error_message));
 			};
 		case REFERENCES:
+			if (ev.request_id == self.lsp.references_req_id) {
+				self.handle_definition_locations(cx, ev.locations.array_view());
+			}
 		case RENAME:
 		case CODE_ACTION:
 		case SIGNATURE_HELP:
@@ -834,15 +836,31 @@ fn void apply_hover_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 	sz idx = find_tab_by_id(self, self.lsp.hover_tab_id);
 	if (idx < 0) return;
 	Tab* active = &self.tabs[idx];
+	Theme* t = cx.theme();
+	syntax::SyntaxPalette palette = self.settings ? self.settings.syntax_palette(t) : syntax_palette(t);
 	active.editor.@change(cx ; ed) {
 		@pool() {
-			String formatted = format_hover_plain(tmem, ev.hover.contents);
-			ed.show_hover(formatted);
+			List{TextRun} runs;
+			runs.tinit();
+			String formatted = format_hover_styled(tmem, ev.hover.contents, self.font, t, self.syntax, &palette, &runs);
+			ed.show_hover(formatted, runs.array_view());
 		};
 	};
 }
 
-fn String format_hover_plain(Allocator allocator, String markdown) @private {
+<*
+ Format an LSP Markdown hover string into display text plus sorted `TextRun`s: fenced code blocks render in `code_font`
+ with C3 tree-sitter syntax colors, and prose lines render in the UI font.
+*>
+fn String format_hover_styled(
+	Allocator allocator,
+	String markdown,
+	FontId code_font,
+	Theme* theme,
+	syntax::SyntaxEngine* engine,
+	syntax::SyntaxPalette* palette,
+	List{TextRun}* runs_out
+) {
 	String trimmed = markdown.trim();
 	if (!trimmed.len) return "";
 	DString out;
@@ -851,13 +869,27 @@ fn String format_hover_plain(Allocator allocator, String markdown) @private {
 	sz lines = 0;
 	bool prev_blank = false;
 	bool truncated = false;
+	bool in_code = false;
+	bool c3_code = false;
+
 	while (pos < trimmed.len) {
 		sz nl = pos;
 		while (nl < trimmed.len && trimmed[nl] != '\n') nl++;
 		String line = trimmed[pos:nl - pos].trim_right("\r");
 		pos = nl < trimmed.len ? nl + 1 : trimmed.len;
-		if (line.trim().starts_with("```")) continue;
-		if (!line.trim().len) {
+		String line_trim = line.trim();
+		if (line_trim.starts_with("```")) {
+			if (!in_code) {
+				in_code = true;
+				String lang = line_trim[3..].trim();
+				c3_code = !lang.len || lang == "c3" || lang == "c";
+			} else {
+				in_code = false;
+				c3_code = false;
+			}
+			continue;
+		}
+		if (!line_trim.len) {
 			if (!out.len() || prev_blank) continue;
 			prev_blank = true;
 			out.append_char('\n');
@@ -869,11 +901,41 @@ fn String format_hover_plain(Allocator allocator, String markdown) @private {
 		}
 		prev_blank = false;
 		if (out.len() && out.str_view()[^1] != '\n') out.append_char('\n');
+		sz line_start = out.len();
 		append_clamped_line(&out, line, MAX_HOVER_LINE_CHARS);
+		sz line_end = out.len();
+		if (in_code && line_end > line_start) {
+			if (code_font) {
+				qbui::overlay_run(runs_out, { .start = line_start, .end = line_end, .font = code_font });
+			}
+			if (c3_code && engine && palette) {
+				@pool() {
+					String code_line = out.str_view()[line_start..line_end - 1];
+					rope::Buffer tmp_buf = rope::buffer(tmem, code_line);
+					syntax::SyntaxTree tmp_tree;
+					tmp_tree.init(tmem, C3);
+					defer tmp_tree.free();
+					tmp_tree.parse(engine, code_line);
+					List{TextRun} line_runs;
+					line_runs.tinit();
+					tmp_tree.highlight_line(engine, &tmp_buf.text, 0, palette, &line_runs);
+					foreach (r : line_runs) {
+						sz a = line_start + r.start;
+						sz b = line_start + r.end;
+						if (b > line_end) b = line_end;
+						if (b > a && r.color.a) {
+							qbui::overlay_run(runs_out, { .start = a, .end = b, .color = r.color });
+						}
+					}
+				};
+			}
+		} else if (!in_code && theme && line_end > line_start) {
+			qbui::overlay_run(runs_out, { .start = line_start, .end = line_end, .color = theme.muted });
+		}
 		lines++;
 	}
 	if (truncated) out.append("\n…");
-	String result = out.str_view().trim().copy(allocator);
+	String result = out.str_view().copy(allocator);
 	out.free();
 	return result;
 }
