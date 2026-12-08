@@ -89,7 +89,8 @@ fn int main(String[] args) {
 			root_dir: target.root_dir,
 			layout_json: saved_layout,
 			config_dir: cfg_dir,
-			watch_settings: cfg_dir.len > 0
+			watch_settings: cfg_dir.len > 0,
+			watch_workspace: target.root_dir.len > 0
 		);
 		Workspace* w = ws.get(&app)!!;
 		app.follow_system_theme(w.settings.light_theme, w.settings.dark_theme);

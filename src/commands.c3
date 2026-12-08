@@ -8,6 +8,12 @@ const sz MAX_WORKSPACE_FILES = 10_000;
 <* Every user-invocable workspace command shared by the menu bar and the command palette. *>
 enum CommandId : (String key_name) {
 	NEW_FILE { "new_file" },
+	NEW_FILE_IN_FOLDER { "new_file_in_folder" },
+	NEW_FOLDER { "new_folder" },
+	RENAME_FILE { "rename_file" },
+	DELETE_FILE { "delete_file" },
+	REFRESH_FILES { "refresh_files" },
+	RELOAD_FILE { "reload_file" },
 	OPEN_FILE { "open_file" },
 	OPEN_FOLDER { "open_folder" },
 	QUICK_OPEN_FILE { "quick_open_file" },
@@ -71,6 +77,12 @@ struct CommandSpec {
 <* Canonical list of all workspace commands in menu order. *>
 const CommandSpec[*] WORKSPACE_COMMANDS = {
 	{ NEW_FILE, FILE, "New File", "File: New File", "primary+n", false, false, false },
+	{ NEW_FILE_IN_FOLDER, FILE, "New File in Folder…", "File: New File in Folder…", "", false, false, false },
+	{ NEW_FOLDER, FILE, "New Folder…", "File: New Folder…", "", false, false, false },
+	{ RENAME_FILE, FILE, "Rename File…", "File: Rename Active File…", "", true, false, false },
+	{ DELETE_FILE, FILE, "Delete File…", "File: Delete Active File…", "", true, false, false },
+	{ REFRESH_FILES, FILE, "Refresh Files", "File: Refresh Files", "", false, false, false },
+	{ RELOAD_FILE, FILE, "Reload from Disk", "File: Reload File from Disk", "", true, false, false },
 	{ OPEN_FILE, FILE, "Open…", "File: Open…", "primary+o", false, false, false },
 	{ OPEN_FOLDER, FILE, "Open Folder…", "File: Open Folder…", "primary+shift+o", false, false, false },
 	{ QUICK_OPEN_FILE, FILE, "Quick Open File…", "File: Quick Open File…", "primary+p", false, false, false },
@@ -124,7 +136,13 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 <* Return the icon shown for workspace command `id` in menus and the command palette, or the zero Icon when none. *>
 fn Icon command_icon(CommandId id) {
 	switch (id) {
-		case NEW_FILE: return qbui::icon(Lucide.FILE_PLUS);
+		case NEW_FILE:
+		case NEW_FILE_IN_FOLDER: return qbui::icon(Lucide.FILE_PLUS);
+		case NEW_FOLDER: return qbui::icon(Lucide.FOLDER_PLUS);
+		case RENAME_FILE: return qbui::icon(Lucide.PENCIL);
+		case DELETE_FILE: return qbui::icon(Lucide.TRASH_2);
+		case REFRESH_FILES:
+		case RELOAD_FILE: return qbui::icon(Lucide.REFRESH_CW);
 		case OPEN_FILE: return qbui::icon(Lucide.FOLDER_OPEN);
 		case OPEN_FOLDER: return qbui::icon(Lucide.FOLDER);
 		case QUICK_OPEN_FILE: return qbui::icon(Lucide.SEARCH);

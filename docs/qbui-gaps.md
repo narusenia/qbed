@@ -50,6 +50,24 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 - Smallest code: `qbui_core` `src/task.c3:223` and `src/search_panel.c3` (`project_search_task`).
 - Workaround in qbed: `shortcut:` `@pool_init()` wrapper inside `project_search_task` in `src/search_panel.c3`.
 
+### kit::FileTree has no refresh(), configurable ignore filter, or row context menu
+
+- Step: 9
+- Tried: Refreshing the workspace file tree on disk changes without collapsing expanded folders, skipping build/node_modules directories consistently with Quick Open, and letting users right-click a file/folder row to create, rename, or delete it.
+- Got: `kit::FileTree` (`qbui_kit` `src/headless/file_tree.c3`) only has `load(root)` (which clears all expanded state and scroll offset), hardcodes `.git` and `.DS_Store` in `is_ignored_entry`, and exposes no row right-click handler (`on_right_click` / `on_context_menu`).
+- Expected: `FileTree.refresh()` preserving expanded folders and scroll position, an optional `ignore_of` callback (or ignored name list), and a row right-click / context-menu callback passing the clicked `FileTreeRow`.
+- Smallest code: `src/fs_ops.c3` (`refresh_file_tree`, `render_files_panel_with_actions`).
+- Workaround in qbed: `shortcut:` `refresh_file_tree` snapshots and re-expands directories around `ft.load`, and file actions live in a toolbar above the tree.
+
+### Handle.watch lacks a Cx.watch sibling
+
+- Step: 9
+- Tried: Re-attaching the workspace folder watch inside `Workspace.open_folder(Cx* cx, String dir)` when switching folders.
+- Got: `Cx` exposes `cx.unwatch`, `cx.spawn`, `cx.send_after`, and `cx.send_every`, but has no `cx.watch` method, forcing `Workspace` to store its own `entity::Handle{Workspace} handle` just to call `self.handle.watch(cx, ...)`.
+- Expected: `macro WatchId? Cx.watch(&self, String path, method, bool recursive = false, Duration debounce = WATCH_DEBOUNCE)` matching `Cx.unwatch`.
+- Smallest code: `src/fs_ops.c3` (`sync_workspace_watch`).
+- Workaround in qbed: `shortcut:` `self.handle.watch(cx, ...)` in `src/fs_ops.c3`.
+
 ## Fixed
 
 ### No file-watching API in qbui

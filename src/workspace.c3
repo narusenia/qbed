@@ -46,6 +46,8 @@ struct Tab {
 	int dock_panel; // document panel index in `Workspace.dock`, or -1 before registration
 	entity::Handle{kit::Editor} editor;
 	String path; // heap path on disk; empty when untitled
+	FileStamp disk_stamp; // last observed on-disk snapshot for external-change detection
+	bool disk_conflict; // true when disk changed while the buffer had unsaved edits or was deleted
 	TabSyntax* syntax; // heap-allocated so its address stays stable across `Workspace.tabs` resizes
 }
 
@@ -90,6 +92,9 @@ struct Workspace {
 	Scroll settings_keymap_scroll;
 	bool watch_settings;
 	WatchId settings_watch;
+	bool watch_workspace;
+	WatchId workspace_watch;
+	WorkspaceFsState fs;
 	PaletteMode palette_mode;
 	List{CommandId} palette_commands; // parallels items shown in COMMANDS mode
 	List{WorkspaceFile} palette_files; // parallels items shown in FILES mode
@@ -121,7 +126,8 @@ fn entity::Handle{Workspace} create_workspace(
 	bool enable_lsp = true,
 	String layout_json = "",
 	String config_dir = "",
-	bool watch_settings = false
+	bool watch_settings = false,
+	bool watch_workspace = false
 ) {
 	kit::FileTree ft = kit::file_tree(root_dir);
 	ft.look_of = &workspace_file_tree_look;
@@ -138,6 +144,8 @@ fn entity::Handle{Workspace} create_workspace(
 	goto_tf.look_of = &inline_field_look;
 	kit::TextField search_tf = kit::text_field(placeholder: "Search across workspace…", width: 260);
 	search_tf.look_of = &inline_field_look;
+	kit::TextField fs_tf = kit::text_field(placeholder: "path/to/file.c3", width: 180);
+	fs_tf.look_of = &inline_field_look;
 
 	kit::MenuBar menu = kit::menu_bar();
 	menu.look_of = &workspace_menu_look;
@@ -157,6 +165,8 @@ fn entity::Handle{Workspace} create_workspace(
 		.goto_input = entity::create(app, goto_tf),
 		.search = { .input = entity::create(app, search_tf) },
 		.watch_settings = watch_settings,
+		.watch_workspace = watch_workspace,
+		.fs = { .input = entity::create(app, fs_tf) },
 		.follows_system_theme = true,
 	};
 	ws.tabs.init(mem);
@@ -205,6 +215,9 @@ fn entity::Handle{Workspace} create_workspace(
 		};
 		w.settings_watch = h.watch(app, config_dir, &Workspace.settings_changed) ?? (WatchId)0;
 	}
+	if (watch_workspace && root_dir.len && file::is_dir(root_dir)) {
+		w.workspace_watch = h.watch(app, root_dir, &Workspace.workspace_fs_changed, recursive: true) ?? (WatchId)0;
+	}
 	return h;
 }
 
@@ -230,6 +243,7 @@ fn void Workspace.free(&self) {
 	}
 	self.find_cache.free();
 	self.search.free();
+	self.fs.free();
 	self.palette_commands.free();
 	free_workspace_files(&self.palette_files);
 	self.palette_files.free();
@@ -395,6 +409,8 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 				e.set_text((String)data);
 			};
 			replace_string(&tab.path, target);
+			tab.disk_stamp = probe_file_stamp(target);
+			tab.disk_conflict = false;
 			self.active = 0;
 			self.dock.@change(cx ; d) {
 				if (tab.dock_panel >= 0) {
@@ -517,6 +533,7 @@ fn bool Workspace.open_folder(&self, Cx* cx, String dir) {
 			return false;
 		}
 		replace_string(&self.root_dir, target);
+		sync_workspace_watch(self, cx);
 		lsp_restart_for_root(self, cx);
 		self.dock.@change(cx ; kit::Dock* d) {
 			dock_show_panel(d, PANEL_FILES);
@@ -659,6 +676,10 @@ fn void Workspace.edit(&self, Cx* cx, kit::TextAction action) {
 	}
 	if (cx.focused(self.search.input)) {
 		forward_edit_to_text_field(self.search.input, cx, action);
+		return;
+	}
+	if (self.fs.mode != NONE && cx.focused(self.fs.input)) {
+		forward_edit_to_text_field(self.fs.input, cx, action);
 		return;
 	}
 	if (self.goto_open && cx.focused(self.goto_input)) {
@@ -843,6 +864,12 @@ fn void Workspace.palette_dismissed(&self, Cx* cx) {
 fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 	switch (id) {
 		case NEW_FILE: self.new_file(cx);
+		case NEW_FILE_IN_FOLDER: self.start_fs_prompt(cx, FsPromptMode.NEW_FILE);
+		case NEW_FOLDER: self.start_fs_prompt(cx, FsPromptMode.NEW_FOLDER);
+		case RENAME_FILE: self.start_fs_prompt(cx, FsPromptMode.RENAME_FILE);
+		case DELETE_FILE: self.start_fs_prompt(cx, FsPromptMode.CONFIRM_DELETE);
+		case REFRESH_FILES: self.refresh_files(cx);
+		case RELOAD_FILE: self.reload_active_file(cx);
 		case OPEN_FILE: self.open(cx);
 		case OPEN_FOLDER: self.choose_folder(cx);
 		case QUICK_OPEN_FILE: self.open_file_search(cx);
@@ -1298,6 +1325,7 @@ fn Tab finish_tab(
 		.dock_panel = -1,
 		.editor = editor_handle,
 		.path = path.len ? path.copy(mem) : (String) { },
+		.disk_stamp = path.len ? probe_file_stamp(path) : (FileStamp) { },
 		.syntax = state,
 	};
 	lsp_configure_tab_editor(&tab, ed, self.lsp.enabled);
@@ -1411,6 +1439,8 @@ fn bool save_tab_to(Workspace* self, Cx* cx, sz index, String path) @private {
 			return false;
 		}
 		replace_string(&tab.path, normalized_path(path));
+		tab.disk_stamp = probe_file_stamp(tab.path);
+		tab.disk_conflict = false;
 		tab.syntax.tree.set_language(syntax::language_for_path(tab.path));
 	};
 	tab.editor.@change(cx ; e) {
@@ -1744,9 +1774,7 @@ fn MenuItem[] build_menu_group(
 }
 
 fn void render_files_panel(Workspace* self, Cx* cx, Theme* t) @private {
-	cx.@div({ .flex = COLUMN, .grow = 1, .bg = t.background }) {
-		cx.view(self.tree);
-	};
+	render_files_panel_with_actions(self, cx, t);
 }
 
 fn void render_document_pane(Workspace* self, Cx* cx, Theme* t, kit::Dock* dock, String id, Tab* active) @private {
