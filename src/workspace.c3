@@ -35,7 +35,10 @@ struct TabSyntax {
 	FindState* find;
 	syntax::SyntaxEngine* engine;
 	syntax::SyntaxTree tree;
+	// shortcut: qbui gap kit::Editor.highlight does not pass Editor*, remove when qbui has it
+	kit::Editor* editor;
 	rope::Buffer* buffer;
+	BracketCache brackets;
 	List{lsp::Diagnostic} diagnostics; // owned diagnostics for gutter and text underlines
 	List{syntax::DocumentSymbol} symbols; // cached document symbols for outline and breadcrumbs
 	List{GitLineMark} git_marks; // per-line Git diff gutter indicators
@@ -994,6 +997,7 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case PROJECT_SEARCH: self.open_project_search(cx);
 		case GO_TO_LINE: self.open_go_to_line(cx);
 		case GO_TO_SYMBOL: self.open_symbol_picker(cx);
+		case JUMP_TO_MATCHING_BRACKET: self.jump_to_matching_bracket(cx);
 		case NAVIGATE_BACK: self.navigate_back(cx);
 		case NAVIGATE_FORWARD: self.navigate_forward(cx);
 		case TRIGGER_COMPLETION: self.trigger_completion(cx);
@@ -1431,6 +1435,7 @@ fn Tab finish_tab(
 			.settings = self.settings,
 			.find = self.find_state,
 			.engine = self.syntax,
+			.editor = ed,
 			.buffer = &ed.buffer,
 		}
 	);
@@ -1652,6 +1657,7 @@ fn void remove_tab(Workspace* self, Cx* cx, sz index) @private {
 		ed.marker = null;
 		ed.buffer.on_change = null;
 	}
+	if (tab.syntax) tab.syntax.editor = null;
 	free_tab_syntax(tab.syntax);
 	(void)tab.editor.release(cx);
 	self.tabs.remove_at(index);
@@ -2372,6 +2378,8 @@ fn void workspace_editor_highlight(void* data, Theme* theme, sz row, String line
 		state.tree.highlight_line(state.engine, &state.buffer.text, row, &palette, runs);
 	}
 	overlay_whitespace_runs(state.settings, theme, line, runs);
+	overlay_selection_occurrence_runs(state, theme, row, line, runs);
+	overlay_bracket_runs(state, theme, row, line, runs);
 	overlay_find_runs(state.find, theme, line, runs);
 	overlay_diagnostic_runs(&state.diagnostics, theme, row, line, runs);
 }

@@ -133,6 +133,15 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 - Smallest code: `qbui_kit` `src/headless/command_palette.c3:286-287` and `test/qbed_test.c3` (`palette_supports_mode_switching_and_select_all_inside_search_input`).
 - Workaround in qbed: `shortcut:` in `test/qbed_test.c3` tests `FILES -> COMMANDS` (`primary+shift+p`) on all OSes and limits the `COMMANDS -> FILES` (`primary+p`) assertion to macOS.
 
+### kit::Editor.highlight callback does not pass Editor* (caret / selection)
+
+- Step: 13
+- Tried: Highlighting matching brackets around the caret and other occurrences of the current selection inside `workspace_editor_highlight`.
+- Got: `kit::HighlightFn` (`qbui_kit` `src/editor.c3`) receives `(void* data, Theme* theme, sz row, String line, List{TextRun}* runs)` without `Editor*`, so apps cannot read the live caret, selections, or revision during `Editor.render` without stashing a raw `kit::Editor*` pointer inside `hook_data`.
+- Expected: Pass `Editor* editor` (or a read-only highlight context with `editor`, `theme`, `row`, `line`) into `HighlightFn` so caret-dependent overlays do not require storing raw entity pointers in `hook_data`.
+- Smallest code: `src/editor_highlights.c3` (`overlay_bracket_runs`, `overlay_selection_occurrence_runs`) and `src/workspace.c3` (`TabSyntax.editor`).
+- Workaround in qbed: `shortcut:` `TabSyntax` stores `kit::Editor* editor` (safe because `entity::Slot.value` never moves, and cleared before `editor.release(cx)`).
+
 ## Fixed
 
 ### Handle.watch lacks a Cx.watch sibling
