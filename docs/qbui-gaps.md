@@ -23,34 +23,39 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 
 ## Open
 
-### kit::CommandPalette binds ctrl+p and ctrl+n, colliding with primary+p and primary+n on Linux and Windows
+None currently.
 
-- Step: 12
-- Tried: Switching an open `kit::CommandPalette` from Commands mode to Quick Open Files mode by pressing `primary+p` (`Quick Open File…`), which is bound in the workspace menu bar.
-- Got: `CommandPalette` (`qbui_kit` `src/headless/command_palette.c3:286-287`) unconditionally binds `cx.on_key("ctrl+n", &CommandPalette.step, 1)` and `cx.on_key("ctrl+p", &CommandPalette.step, -1)`. On macOS `primary` is `cmd` so `primary+p` passes through to the menu bar, but on Linux and Windows `primary+p` is `ctrl+p` and is consumed by the focused palette as "move selection up".
-- Expected: Only bind Emacs `ctrl+n`/`ctrl+p` list navigation on macOS (or make it opt-in / lower priority than menu shortcuts) so `primary+p` and `primary+n` remain usable while the palette is open on Linux and Windows.
-- Smallest code: `qbui_kit` `src/headless/command_palette.c3:286-287` and `test/qbed_test.c3` (`palette_supports_mode_switching_and_select_all_inside_search_input`).
-- Workaround in qbed: `shortcut:` in `test/qbed_test.c3` tests `FILES -> COMMANDS` (`primary+shift+p`) on all OSes and limits the `COMMANDS -> FILES` (`primary+p`) assertion to macOS.
-
-### kit::Editor.highlight callback does not pass Editor* (caret / selection)
-
-- Step: 13
-- Tried: Highlighting matching brackets around the caret and other occurrences of the current selection inside `workspace_editor_highlight`.
-- Got: `kit::HighlightFn` (`qbui_kit` `src/editor.c3`) receives `(void* data, Theme* theme, sz row, String line, List{TextRun}* runs)` without `Editor*`, so apps cannot read the live caret, selections, or revision during `Editor.render` without stashing a raw `kit::Editor*` pointer inside `hook_data`.
-- Expected: Pass `Editor* editor` (or a read-only highlight context with `editor`, `theme`, `row`, `line`) into `HighlightFn` so caret-dependent overlays do not require storing raw entity pointers in `hook_data`.
-- Smallest code: `src/editor_highlights.c3` (`overlay_bracket_runs`, `overlay_selection_occurrence_runs`) and `src/workspace.c3` (`TabSyntax.editor`).
-- Workaround in qbed: `shortcut:` `TabSyntax` stores `kit::Editor* editor` (safe because `entity::Slot.value` never moves, and cleared before `editor.release(cx)`).
+## Fixed
 
 ### kit::Editor consumes Escape (SINGLE_CARET) even with a single collapsed caret and no popup
 
 - Step: 14
 - Tried: Dismissing an inline Signature Help bar (or Find / Go to Line bar) by pressing `Escape` while the `kit::Editor` holds keyboard focus.
-- Got: `kit::Editor` (`qbui_kit` `src/editor.c3:192, 269-279, 362`) binds `"escape"` to `TextAction.SINGLE_CARET`, and `Editor.press_key` never calls `cx.propagate()` when `SINGLE_CARET` is a no-op (single collapsed caret, no hover or completion popup). As a result, parent overlays (Find bar, Signature Help) never receive `Escape`.
-- Expected: `Editor.press_key` should call `cx.propagate()` on `SINGLE_CARET` when there is already a single collapsed caret and no hover/completion popup to dismiss (the way `CommandPalette` / editors propagate unhandled keys).
-- Smallest code: `qbui_kit` `src/editor.c3:192, 269-279, 362`, `src/settings.c3` (`Settings.apply_to_editor`), and `src/workspace.c3` (`Workspace.editor_pane_key`).
-- Workaround in qbed: `shortcut:` in `src/settings.c3` unbinds `escape` from `SINGLE_CARET` on `ed.keymap`, and `Workspace.editor_pane_key` runs `SINGLE_CARET` first when multiple carets, a selection, or a hover popup is active, then falls through to dismissing Signature Help or inline bars.
+- Got: `kit::Editor` (`qbui_kit` `src/editor.c3:192, 269-279, 362`) bound `"escape"` to `TextAction.SINGLE_CARET`, and `Editor.press_key` never called `cx.propagate()` when `SINGLE_CARET` was a no-op.
+- Expected: `Editor.press_key` propagates `Escape` when there is already a single collapsed caret and no hover/completion popup to dismiss.
+- Smallest code: `src/workspace.c3` (`Workspace.editor_pane_key`) and `test/lsp_actions_test.c3`.
+- Workaround in qbed: removed (deleted the `escape` unbind in `src/settings.c3` and the `SINGLE_CARET` branch in `Workspace.editor_pane_key`).
+- Fixed in qbui `v0.8.5`: `Escape` now propagates up from `kit::Editor` when there is one caret, no selection, and no hover popup (while still collapsing selections, extra carets, and popups first).
 
-## Fixed
+### kit::Editor.highlight callback does not pass Editor* (caret / selection)
+
+- Step: 13
+- Tried: Highlighting matching brackets around the caret and other occurrences of the current selection inside `workspace_editor_highlight`.
+- Got: `kit::Highlighter` received `(void* data, Theme* theme, sz row, String line, List{TextRun}* runs)` without `Editor*`, forcing `TabSyntax` to stash a raw `kit::Editor*` pointer.
+- Expected: Pass `kit::Editor* editor` into `kit::Highlighter`.
+- Smallest code: `src/editor_highlights.c3` (`overlay_bracket_runs`, `overlay_selection_occurrence_runs`) and `src/workspace.c3` (`workspace_editor_highlight`).
+- Workaround in qbed: removed (`TabSyntax.editor` deleted; `workspace_editor_highlight` and overlay helpers use the `editor` parameter directly).
+- Fixed in qbui `v0.8.5`: `kit::Highlighter` now takes `kit::Editor* editor` after `data`.
+
+### kit::CommandPalette binds ctrl+p and ctrl+n, colliding with primary+p and primary+n on Linux and Windows
+
+- Step: 12
+- Tried: Switching an open `kit::CommandPalette` from Commands mode to Quick Open Files mode by pressing `primary+p` (`Quick Open File…`), which is bound in the workspace menu bar.
+- Got: `CommandPalette` unconditionally bound `ctrl+n` and `ctrl+p`, colliding with `primary+p` (`ctrl+p`) on Linux and Windows.
+- Expected: Only bind Emacs `ctrl+n`/`ctrl+p` list navigation on macOS so `primary+p` and `primary+n` remain usable while the palette is open on Linux and Windows.
+- Smallest code: `test/qbed_test.c3` (`palette_supports_mode_switching_and_select_all_inside_search_input`).
+- Workaround in qbed: removed (`palette_supports_mode_switching_and_select_all_inside_search_input` now asserts `COMMANDS -> FILES` with `primary+p` on every OS).
+- Fixed in qbui `v0.8.5`: `kit::CommandPalette` binds `ctrl+p` and `ctrl+n` on macOS only.
 
 ### Cx.@div does not defer self.close(), so an early return inside its body leaks an open element
 

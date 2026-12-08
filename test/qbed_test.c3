@@ -856,13 +856,10 @@ fn void palette_supports_mode_switching_and_select_all_inside_search_input() {
 	test::@check(ws.get(&app)!!.palette.get(&app)!!.open);
 	test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.COMMANDS);
 
-	// shortcut: qbui gap kit::CommandPalette binds ctrl+p to step(-1), remove when qbui has it
-	// On Linux and Windows primary+p is ctrl+p, which CommandPalette consumes to move selection up.
-	$if env::DARWIN:
-		app.press("primary+p");
-		test::@check(ws.get(&app)!!.palette.get(&app)!!.open);
-		test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.FILES);
-	$endif
+	// Press primary+p while commands palette is open to switch back into Quick Open Files on every OS
+	app.press("primary+p");
+	test::@check(ws.get(&app)!!.palette.get(&app)!!.open);
+	test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.FILES);
 
 	// Escape dismisses and returns focus to the editor
 	app.press("escape");

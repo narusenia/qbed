@@ -269,8 +269,6 @@ fn void Settings.apply_to_editor(&self, kit::Editor* ed) {
 	ed.wrap = self.editor.wrap;
 	ed.keymap.clear();
 	kit::bind_editor_keys(&ed.keymap);
-	// shortcut: qbui gap kit::Editor consumes Escape even with a single collapsed caret, remove when qbui has it
-	if (try esc = qbui::chord("escape")) ed.keymap.unbind_action(esc, SINGLE_CARET);
 
 	// Keep editor keymap aligned when the user rebinds or unbinds Edit/Code workspace commands.
 	foreach (spec : WORKSPACE_COMMANDS) {

@@ -176,10 +176,15 @@ fn BracketMatch find_matching_bracket(rope::Rope* text, sz caret) {
 }
 
 <* Overlay matching-bracket (or unmatched-bracket) highlight runs on `row`. *>
-fn void overlay_bracket_runs(TabSyntax* state, Theme* theme, sz row, String line, List{TextRun}* runs) @private {
-	// shortcut: qbui gap kit::Editor.highlight does not pass Editor*, remove when qbui has it
-	if (!state || !state.editor || !state.buffer || !line.len) return;
-	kit::Editor* ed = state.editor;
+fn void overlay_bracket_runs(
+	TabSyntax* state,
+	kit::Editor* ed,
+	Theme* theme,
+	sz row,
+	String line,
+	List{TextRun}* runs
+) @private {
+	if (!state || !ed || !state.buffer || !line.len) return;
 	if (ed.selections.len() != 1) return;
 	kit::Selection sel = ed.selection();
 	if (sel.anchor != sel.caret) return;
@@ -244,15 +249,14 @@ fn void overlay_bracket_runs(TabSyntax* state, Theme* theme, sz row, String line
 *>
 fn void overlay_selection_occurrence_runs(
 	TabSyntax* state,
+	kit::Editor* ed,
 	Theme* theme,
 	sz row,
 	String line,
 	List{TextRun}* runs
 ) @private {
-	// shortcut: qbui gap kit::Editor.highlight does not pass Editor*, remove when qbui has it
-	if (!state || !state.editor || !state.buffer || !line.len) return;
+	if (!state || !ed || !state.buffer || !line.len) return;
 	if (state.find && state.find.active) return;
-	kit::Editor* ed = state.editor;
 	if (ed.selections.len() != 1) return;
 	kit::Selection sel = ed.selection();
 	sz sel_a = math::min(sel.anchor, sel.caret);

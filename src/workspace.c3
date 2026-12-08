@@ -38,8 +38,6 @@ struct TabSyntax {
 	FindState* find;
 	syntax::SyntaxEngine* engine;
 	syntax::SyntaxTree tree;
-	// shortcut: qbui gap kit::Editor.highlight does not pass Editor*, remove when qbui has it
-	kit::Editor* editor;
 	rope::Buffer* buffer;
 	BracketCache brackets;
 	List{lsp::Diagnostic} diagnostics; // owned diagnostics for gutter and text underlines
@@ -1293,18 +1291,6 @@ fn void Workspace.editor_pane_key(&self, Cx* cx, KeyEvent event) {
 		return;
 	}
 	if (event.key == ESCAPE && !event.mods.ctrl && !event.mods.alt && !event.mods.cmd && !event.mods.shift) {
-		// shortcut: qbui gap kit::Editor consumes Escape even with a single collapsed caret, remove when qbui has it
-		Tab* tab = self.active_tab();
-		if (tab) {
-			kit::Editor* ed = tab.editor.get(cx)!!;
-			kit::Selection sel = ed.selection();
-			if (ed.selections.len() > 1 || sel.anchor != sel.caret || ed.hover_text.len > 0) {
-				tab.editor.@change(cx ; kit::Editor* e) {
-					e.act(cx, SINGLE_CARET);
-				};
-				return;
-			}
-		}
 		if (self.lsp.signature_open) {
 			self.dismiss_signature_help(cx);
 			return;
@@ -1605,7 +1591,6 @@ fn Tab finish_tab(
 			.settings = self.settings,
 			.find = self.find_state,
 			.engine = self.syntax,
-			.editor = ed,
 			.buffer = &ed.buffer,
 		}
 	);
@@ -1827,7 +1812,6 @@ fn void remove_tab(Workspace* self, Cx* cx, sz index) @private {
 		ed.marker = null;
 		ed.buffer.on_change = null;
 	}
-	if (tab.syntax) tab.syntax.editor = null;
 	free_tab_syntax(tab.syntax);
 	(void)tab.editor.release(cx);
 	self.tabs.remove_at(index);
@@ -2568,7 +2552,14 @@ fn void workspace_buffer_changed(void* data, rope::Buffer* buffer, rope::Change 
 	state.lsp_dirty = true;
 }
 
-fn void workspace_editor_highlight(void* data, Theme* theme, sz row, String line, List{TextRun}* runs) @private {
+fn void workspace_editor_highlight(
+	void* data,
+	kit::Editor* editor,
+	Theme* theme,
+	sz row,
+	String line,
+	List{TextRun}* runs
+) @private {
 	TabSyntax* state = data;
 	if (!state || !state.engine || !state.buffer) return;
 	if (state.tree.language != PLAIN) {
@@ -2580,8 +2571,8 @@ fn void workspace_editor_highlight(void* data, Theme* theme, sz row, String line
 		syntax::SyntaxPalette palette = state.settings ? state.settings.syntax_palette(theme) : syntax_palette(theme);
 		state.tree.highlight_line(state.engine, &state.buffer.text, row, &palette, runs);
 	}
-	overlay_selection_occurrence_runs(state, theme, row, line, runs);
-	overlay_bracket_runs(state, theme, row, line, runs);
+	overlay_selection_occurrence_runs(state, editor, theme, row, line, runs);
+	overlay_bracket_runs(state, editor, theme, row, line, runs);
 	overlay_find_runs(state.find, theme, line, runs);
 	overlay_diagnostic_runs(&state.diagnostics, theme, row, line, runs);
 }
