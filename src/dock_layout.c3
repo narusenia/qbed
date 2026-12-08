@@ -1,6 +1,6 @@
 // Dock panel definitions, default JSON layout, config-folder persistence and panel visibility helpers.
 module qbed;
-import qbed::logging, qbui, qbui::kit, qbui::kit::headless, std::io::file, std::io::path;
+import qbed::logging, qbui, qbui::kit, qbui::kit::headless, std::collections::list, std::io::file, std::io::path;
 
 <* Panel id for the workspace file tree in the dock. *>
 const String PANEL_FILES = "files";
@@ -124,4 +124,175 @@ fn void dock_show_panel(kit::Dock* dock, String panel_id) {
 fn void dock_toggle_panel(kit::Dock* dock, String panel_id) {
 	int panel = dock.find(panel_id);
 	if (panel >= 0) dock.set_hidden(panel, dock.showing(panel));
+}
+
+<* Remembers which left-sidebar panels were open and active when `Cmd/Ctrl+B` hid the left side. *>
+struct SidebarMemory {
+	List{String} visible_ids; // heap-owned panel ids that were unhidden on the left side
+	List{String} shown_ids; // heap-owned panel ids that were the shown tab of their left group
+}
+
+<* Initialize empty sidebar memory in `self`. *>
+fn void SidebarMemory.init(&self) {
+	*self = { };
+	self.visible_ids.init(mem);
+	self.shown_ids.init(mem);
+}
+
+<* Clear all remembered panel ids in `self`. *>
+fn void SidebarMemory.clear(&self) {
+	foreach (s : self.visible_ids) if (s.ptr) s.free(mem);
+	self.visible_ids.clear();
+	foreach (s : self.shown_ids) if (s.ptr) s.free(mem);
+	self.shown_ids.clear();
+}
+
+<* Free all heap memory owned by `self`. *>
+fn void SidebarMemory.free(&self) {
+	self.clear();
+	self.visible_ids.free();
+	self.shown_ids.free();
+	*self = { };
+}
+
+<* Whether any tool panel on the left side of `dock` is currently visible. *>
+fn bool dock_left_sidebar_showing(kit::Dock* dock) {
+	if (!dock) return false;
+	@pool() {
+		List{int} left;
+		left.tinit();
+		collect_left_sidebar_panels(dock, &left);
+		foreach (panel : left) {
+			headless::DockPanel* p = &dock.panels[panel];
+			if (p.sheet ? dock.showing(panel) : !p.hidden) return true;
+		}
+		return false;
+	};
+}
+
+<*
+ Hide every visible panel on the left side of `dock` (recording which panels were visible and active in `memory`), or
+ restore the previously shown left-side panels when the whole left side is hidden.
+*>
+fn void dock_toggle_left_sidebar(kit::Dock* dock, SidebarMemory* memory) {
+	if (!dock) return;
+	@pool() {
+		List{int} left;
+		left.tinit();
+		collect_left_sidebar_panels(dock, &left);
+		if (!left.len()) return;
+
+		bool any_visible = false;
+		foreach (panel : left) {
+			headless::DockPanel* p = &dock.panels[panel];
+			if (p.sheet ? dock.showing(panel) : !p.hidden) {
+				any_visible = true;
+				break;
+			}
+		}
+
+		if (any_visible) {
+			if (memory) {
+				memory.clear();
+				foreach (panel : left) {
+					headless::DockPanel* p = &dock.panels[panel];
+					bool vis = p.sheet ? dock.showing(panel) : !p.hidden;
+					if (!vis) continue;
+					memory.visible_ids.push(p.id.copy(mem));
+					if (dock.showing(panel)) memory.shown_ids.push(p.id.copy(mem));
+				}
+			}
+			foreach (panel : left) {
+				headless::DockPanel* p = &dock.panels[panel];
+				if (p.sheet ? dock.showing(panel) : !p.hidden) dock.set_hidden(panel, true);
+			}
+			return;
+		}
+
+		// Restore remembered visible panels still living on the left side, then re-select the remembered active tabs.
+		bool restored = false;
+		if (memory && memory.visible_ids.len()) {
+			foreach (id : memory.visible_ids) {
+				int panel = dock.find(id);
+				if (panel >= 0 && list_has_int(&left, panel)) {
+					dock.set_hidden(panel, false);
+					restored = true;
+				}
+			}
+			foreach (id : memory.shown_ids) {
+				int panel = dock.find(id);
+				if (panel >= 0 && list_has_int(&left, panel)) dock.set_hidden(panel, false);
+			}
+		}
+		if (!restored) {
+			// Fallback when the layout started hidden or saved panels moved elsewhere: restore each left group's shown
+			// panel, else Files, else the first left panel.
+			foreach (panel : left) {
+				headless::DockPanel* p = &dock.panels[panel];
+				if (!p.sheet && p.group >= 0 && dock.nodes[p.group].shown == panel) {
+					dock.set_hidden(panel, false);
+					restored = true;
+				}
+			}
+		}
+		if (!restored) {
+			int files = dock.find(PANEL_FILES);
+			if (files >= 0 && list_has_int(&left, files)) {
+				dock.set_hidden(files, false);
+			} else {
+				dock.set_hidden(left[0], false);
+			}
+		}
+	};
+}
+
+fn void collect_left_sidebar_panels(kit::Dock* dock, List{int}* out) @private {
+	int center = dock.find(PANEL_EDITOR);
+	if (center >= 0 && dock.panels[center].group >= 0) {
+		int cur = dock.panels[center].group;
+		while (cur >= 0) {
+			int parent = dock.nodes[cur].parent;
+			if (parent < 0) break;
+			headless::DockNode* pnode = &dock.nodes[parent];
+			if (pnode.split && !pnode.vertical && pnode.second == cur) {
+				collect_subtree_tool_panels(dock, pnode.first, out);
+			}
+			cur = parent;
+		}
+	}
+	foreach (i, &p : dock.panels) {
+		if (p.sheet && p.stripe == LEFT && p.id.len && !list_has_int(out, (int)i)) out.push((int)i);
+	}
+	if (!out.len()) {
+		int files = dock.find(PANEL_FILES);
+		if (files >= 0) {
+			int group = dock.panels[files].group;
+			foreach (i, &p : dock.panels) {
+				if (p.center || p.document || p.sheet || !p.id.len || p.group != group) continue;
+				if (!list_has_int(out, (int)i)) out.push((int)i);
+			}
+		}
+	}
+}
+
+fn void collect_subtree_tool_panels(kit::Dock* dock, int node_idx, List{int}* out) @private {
+	if (node_idx < 0 || node_idx >= dock.nodes.len()) return;
+	headless::DockNode* node = &dock.nodes[node_idx];
+	if (!node.live) return;
+	if (node.split) {
+		collect_subtree_tool_panels(dock, node.first, out);
+		collect_subtree_tool_panels(dock, node.second, out);
+		return;
+	}
+	foreach (i, &p : dock.panels) {
+		if (p.center || p.document || p.sheet || !p.id.len || p.group != node_idx) continue;
+		if (!list_has_int(out, (int)i)) out.push((int)i);
+	}
+}
+
+fn bool list_has_int(List{int}* list, int val) @private {
+	foreach (x : *list) {
+		if (x == val) return true;
+	}
+	return false;
 }

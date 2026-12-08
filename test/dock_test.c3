@@ -444,3 +444,78 @@ fn void dock_on_change_syncs_active_tab_tree_and_focus_on_click_and_reset_keeps_
 		test::eq(ws.get(&app)!!.dock.get(&app)!!.menu_panel, ws.get(&app)!!.tabs[0].dock_panel);
 	};
 }
+
+fn void toggle_sidebar_hides_whole_left_side_and_remembers_shown_panel() {
+	// Case 1: Search is tabbed alongside Files in the left sidebar and is the active tab.
+	{
+		String tabbed_left = `{"split": "row", "share": 0.24,
+			"first": {"tabs": ["files", "search"], "shown": "search"},
+			"second": {"split": "column", "share": 0.76,
+				"first": {"tabs": ["editor"], "shown": "editor"},
+				"second": {"tabs": ["problems", "output"], "shown": "problems", "hidden": ["problems", "output"]}}}`;
+		App app;
+		defer app.free();
+		WorkspaceHandle ws = qbed_dock_test::@open_dock_ws(
+			&app,
+			path: "demo.c3",
+			text: "module demo;\n",
+			layout_json: tabbed_left
+		);
+		kit::Dock* d = ws.get(&app)!!.dock.get(&app)!!;
+		int files = d.find(qbed::PANEL_FILES);
+		int search = d.find(qbed::PANEL_SEARCH);
+		test::@check(qbed::dock_left_sidebar_showing(d));
+		test::@check(qbed::dock_panel_showing(d, qbed::PANEL_SEARCH));
+		test::@check(!qbed::dock_panel_showing(d, qbed::PANEL_FILES));
+		test::@check(!d.panels[files].hidden);
+
+		// First Cmd/Ctrl+B hides the whole left side (both Search and Files), instead of switching to Files.
+		app.press("primary+b");
+		d = ws.get(&app)!!.dock.get(&app)!!;
+		test::@check(!qbed::dock_left_sidebar_showing(d), "left sidebar should be completely hidden");
+		test::@check(!qbed::dock_panel_showing(d, qbed::PANEL_SEARCH));
+		test::@check(!qbed::dock_panel_showing(d, qbed::PANEL_FILES));
+		test::@check(d.panels[files].hidden && d.panels[search].hidden);
+
+		// Second Cmd/Ctrl+B restores the left side with Search still active and Files still unhidden beside it.
+		app.press("primary+b");
+		d = ws.get(&app)!!.dock.get(&app)!!;
+		test::@check(qbed::dock_left_sidebar_showing(d), "left sidebar should reappear");
+		test::@check(qbed::dock_panel_showing(d, qbed::PANEL_SEARCH), "Search should remain the shown tab");
+		test::@check(!d.panels[files].hidden, "Files tab should remain available beside Search");
+	}
+
+	// Case 2: Left side is split vertically into Files (top) and Search (bottom), both showing.
+	{
+		String split_left = `{"split": "row", "share": 0.24,
+			"first": {"split": "column", "share": 0.5,
+				"first": {"tabs": ["files"], "shown": "files"},
+				"second": {"tabs": ["search"], "shown": "search"}},
+			"second": {"split": "column", "share": 0.76,
+				"first": {"tabs": ["editor"], "shown": "editor"},
+				"second": {"tabs": ["problems", "output"], "shown": "problems", "hidden": ["problems", "output"]}}}`;
+		App app;
+		defer app.free();
+		WorkspaceHandle ws = qbed_dock_test::@open_dock_ws(
+			&app,
+			path: "demo.c3",
+			text: "module demo;\n",
+			layout_json: split_left
+		);
+		kit::Dock* d = ws.get(&app)!!.dock.get(&app)!!;
+		test::@check(qbed::dock_panel_showing(d, qbed::PANEL_FILES));
+		test::@check(qbed::dock_panel_showing(d, qbed::PANEL_SEARCH));
+
+		app.press("primary+b");
+		d = ws.get(&app)!!.dock.get(&app)!!;
+		test::@check(!qbed::dock_left_sidebar_showing(d), "all stacked left-side panels should hide");
+		test::@check(!qbed::dock_panel_showing(d, qbed::PANEL_FILES));
+		test::@check(!qbed::dock_panel_showing(d, qbed::PANEL_SEARCH));
+
+		app.press("primary+b");
+		d = ws.get(&app)!!.dock.get(&app)!!;
+		test::@check(qbed::dock_left_sidebar_showing(d));
+		test::@check(qbed::dock_panel_showing(d, qbed::PANEL_FILES), "top-left Files should restore");
+		test::@check(qbed::dock_panel_showing(d, qbed::PANEL_SEARCH), "bottom-left Search should restore");
+	}
+}

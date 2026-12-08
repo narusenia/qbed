@@ -87,6 +87,7 @@ struct Workspace {
 	syntax::SyntaxEngine* syntax; // heap-allocated so tab highlight callbacks hold a stable pointer
 	entity::Handle{kit::MenuBar} bar;
 	entity::Handle{kit::Dock} dock;
+	SidebarMemory sidebar_memory; // remembers which left-sidebar panels were shown before Cmd/Ctrl+B hid them
 	entity::Handle{kit::FileTree} tree;
 	entity::Handle{kit::CommandPalette} palette;
 	entity::Handle{kit::Toaster} toaster;
@@ -211,6 +212,7 @@ fn entity::Handle{Workspace} create_workspace(
 		.follows_system_theme = true,
 	};
 	ws.tabs.init(mem);
+	ws.sidebar_memory.init();
 	ws.palette_commands.init(mem);
 	ws.palette_files.init(mem);
 	ws.palette_symbols.init(mem);
@@ -304,6 +306,7 @@ fn void Workspace.free(&self) {
 	self.find_cache.free();
 	self.search.free();
 	self.fs.free();
+	self.sidebar_memory.free();
 	self.palette_commands.free();
 	free_workspace_files(&self.palette_files);
 	self.palette_files.free();
@@ -782,11 +785,11 @@ fn void Workspace.edit(&self, Cx* cx, kit::TextAction action) {
 <* Whether the workspace's command palette or file search modal is currently open. *>
 fn bool Workspace.palette_open(&self, Cx* cx) => self.palette.get(cx)!!.open;
 
-<* Toggle the Files sidebar panel's visibility in the dock. *>
+<* Toggle the entire left sidebar (all panels on the left side of the dock), remembering what was shown. *>
 fn void Workspace.toggle_sidebar(&self, Cx* cx) {
 	if (self.pending != NONE) return;
 	self.dock.@change(cx ; kit::Dock* d) {
-		dock_toggle_panel(d, PANEL_FILES);
+		dock_toggle_left_sidebar(d, &self.sidebar_memory);
 	};
 }
 
@@ -817,6 +820,7 @@ fn void Workspace.show_output(&self, Cx* cx) {
 <* Reset the workspace dock back to `DEFAULT_LAYOUT`. *>
 fn void Workspace.reset_layout(&self, Cx* cx) {
 	if (self.pending != NONE) return;
+	self.sidebar_memory.clear();
 	self.dock.@change(cx ; kit::Dock* d) {
 		d.load(DEFAULT_LAYOUT)!!;
 		d.pinned_size = { };
@@ -2035,7 +2039,6 @@ fn MenuItem[] build_menu_group(
 	bool pal_open
 ) @private {
 	bool confirm_modal = self.pending != NONE;
-	int files_panel = dock.find(PANEL_FILES);
 	int search_panel = dock.find(PANEL_SEARCH);
 	int problems_panel = dock.find(PANEL_PROBLEMS);
 	int output_panel = dock.find(PANEL_OUTPUT);
@@ -2055,8 +2058,8 @@ fn MenuItem[] build_menu_group(
 		On on = cx.handler(&Workspace.run_command, spec.id);
 		switch (spec.id) {
 			case TOGGLE_SIDEBAR:
-				checked = files_panel >= 0 && dock.showing(files_panel);
-				if (files_panel >= 0) on = cx.handler(self.dock, &kit::Dock.toggle, files_panel);
+				checked = dock_left_sidebar_showing(dock);
+				on = cx.handler(&Workspace.toggle_sidebar);
 			case TOGGLE_SEARCH:
 				checked = search_panel >= 0 && dock.showing(search_panel);
 				if (search_panel >= 0) on = cx.handler(self.dock, &kit::Dock.toggle, search_panel);
@@ -2253,16 +2256,7 @@ fn void render_empty_editor(Workspace* self, Cx* cx, Theme* t) @private {
 	};
 }
 
-fn void render_status_panel_toggle(
-	Cx* cx,
-	Theme* t,
-	entity::Handle{kit::Dock} dock,
-	int panel,
-	bool active,
-	Icon icon,
-	String tip
-) @private {
-	if (panel < 0) return;
+fn void render_status_icon_toggle(Cx* cx, Theme* t, On on, bool active, Icon icon, String tip) @private {
 	Style style = {
 		.w = 24,
 		.h = 22,
@@ -2278,10 +2272,23 @@ fn void render_status_panel_toggle(
 		.cursor = POINTER,
 	};
 	kit::@tooltip(cx, tip) {
-		headless::@button(cx, style, cx.on_click(dock, &kit::Dock.toggle, panel)) {
+		headless::@button(cx, style, on) {
 			cx.icon(icon, { .w = 14 });
 		};
 	};
+}
+
+fn void render_status_panel_toggle(
+	Cx* cx,
+	Theme* t,
+	entity::Handle{kit::Dock} dock,
+	int panel,
+	bool active,
+	Icon icon,
+	String tip
+) @private {
+	if (panel < 0) return;
+	render_status_icon_toggle(cx, t, cx.on_click(dock, &kit::Dock.toggle, panel), active, icon, tip);
 }
 
 fn void render_status_bar(
@@ -2300,19 +2307,17 @@ fn void render_status_bar(
 		.hover = { .bg = t.hover },
 		.cursor = POINTER,
 	};
-	int files_panel = dock.find(PANEL_FILES);
 	int search_panel = dock.find(PANEL_SEARCH);
 	int problems_panel = dock.find(PANEL_PROBLEMS);
 	int output_panel = dock.find(PANEL_OUTPUT);
 
 	cx.box({ .h = 1, .bg = t.border });
 	cx.@div({ .flex = ROW, .align = CENTER, .h = 28, .px = t.space * 2, .gap = t.space * 2, .bg = t.surface }) {
-		render_status_panel_toggle(
+		render_status_icon_toggle(
 			cx,
 			t,
-			self.dock,
-			files_panel,
-			files_panel >= 0 && dock.showing(files_panel),
+			cx.on_click(&Workspace.toggle_sidebar),
+			dock_left_sidebar_showing(dock),
 			qbui::icon(Lucide.PANEL_LEFT),
 			"Toggle Sidebar"
 		);
