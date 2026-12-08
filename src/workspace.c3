@@ -149,8 +149,10 @@ fn entity::Handle{Workspace} create_workspace(
 	bool watch_workspace = false,
 	bool enable_git = false
 ) {
-	kit::FileTree ft = kit::file_tree(root_dir);
+	kit::FileTree ft = kit::file_tree("");
 	ft.look_of = &workspace_file_tree_look;
+	ft.ignore_of = &workspace_file_tree_ignore;
+	if (root_dir.len) (void)ft.load(root_dir);
 	if (path.len) ft.set_active(path);
 
 	kit::CommandPalette pal = kit::command_palette(app);
@@ -244,6 +246,9 @@ fn entity::Handle{Workspace} create_workspace(
 	entity::Handle{Workspace} h = entity::create(app, ws);
 	Workspace* w = h.get(app)!!;
 	w.handle = h;
+	kit::FileTree* ft_ent = w.tree.get(app)!!;
+	ft_ent.hook_data = w;
+	ft_ent.decor_of = &workspace_file_tree_decor;
 	foreach (&tab : w.tabs) tab.syntax.workspace = h;
 	if (watch_settings && config_dir.len) {
 		@pool() {
@@ -1406,6 +1411,10 @@ fn void Workspace.context_menu(&self, Cx* cx) {
 <* Render the workspace: title bar, menus, dockable panels, status bar and dialogs. *>
 fn void Workspace.render(&self, Cx* cx) {
 	Theme* t = cx.theme();
+	self.tasks.git_color_modified = t.warning;
+	self.tasks.git_color_added = t.success;
+	self.tasks.git_color_deleted = t.danger;
+	self.tasks.git_color_renamed = t.primary;
 	kit::Dock* dock = self.dock.get(cx)!!;
 
 	bool any_modified = false;
@@ -1455,7 +1464,9 @@ fn void Workspace.render(&self, Cx* cx) {
 	set_menus(self, cx, t, dock, active != null, pal_open);
 	self.dock.on_close(cx, cx.handler(&Workspace.dock_close_document));
 	self.dock.on_change(cx, cx.handler(&Workspace.dock_active_changed));
+	self.dock.on_menu(cx, cx.handler(&Workspace.dock_tab_menu));
 	self.tree.on_change(cx, cx.handler(&Workspace.open_tree_selection));
+	self.tree.on_menu(cx, cx.handler(&Workspace.file_tree_menu));
 	self.palette.on_change(cx, cx.handler(&Workspace.palette_confirmed));
 	self.palette.on_dismiss(cx, cx.handler(&Workspace.palette_dismissed));
 	self.find_input.on_change(cx, cx.handler(&Workspace.find_query_changed));

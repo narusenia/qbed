@@ -16,11 +16,13 @@ struct WorkspaceFsState {
 	entity::Handle{kit::TextField} input;
 	FsPromptMode mode;
 	String target_path; // heap path targeted by RENAME_FILE or CONFIRM_DELETE
+	String menu_target; // heap path last right-clicked in the FileTree context menu
 }
 
 <* Free heap memory owned by `self`. *>
 fn void WorkspaceFsState.free(&self) {
 	if (self.target_path.ptr) self.target_path.free(mem);
+	if (self.menu_target.ptr) self.menu_target.free(mem);
 	*self = { };
 }
 
@@ -72,18 +74,22 @@ fn void Workspace.refresh_files(&self, Cx* cx) {
 
 <* Open an inline prompt in the Files panel to create a file or folder, rename, or confirm deleting the active file. *>
 fn void Workspace.start_fs_prompt(&self, Cx* cx, FsPromptMode mode) {
+	self.start_fs_prompt_for(cx, mode, self.active_path());
+}
+
+<* Open an inline prompt in the Files panel targeting `target` (a file or directory path). *>
+fn void Workspace.start_fs_prompt_for(&self, Cx* cx, FsPromptMode mode, String target) {
 	if (self.pending != NONE) return;
 	if ((mode == NEW_FILE || mode == NEW_FOLDER) && !self.root_dir.len) {
 		self.set_status("Open a folder first", is_error: true);
 		return;
 	}
 	if (mode == RENAME_FILE || mode == CONFIRM_DELETE) {
-		String active = self.active_path();
-		if (!active.len) {
+		if (!target.len) {
 			self.set_status("No saved file selected", is_error: true);
 			return;
 		}
-		replace_string(&self.fs.target_path, active);
+		replace_string(&self.fs.target_path, target);
 	} else {
 		replace_string(&self.fs.target_path, "");
 	}
@@ -99,12 +105,13 @@ fn void Workspace.start_fs_prompt(&self, Cx* cx, FsPromptMode mode) {
 		if (mode == RENAME_FILE) {
 			seed = self.root_dir.len ? display_path(self.fs.target_path, self.root_dir)
 				: file_name(self.fs.target_path);
-		} else {
-			String active = self.active_path();
-			if (active.len && self.root_dir.len) {
-				String rel = display_path(active, self.root_dir);
+		} else if (target.len && self.root_dir.len) {
+			String rel = display_path(target, self.root_dir);
+			if (file::is_dir(target)) {
+				if (rel.len && rel != target) seed = string::tformat("%s/", rel);
+			} else {
 				String parent = directory_of(rel);
-				if (parent.len && rel != active) seed = string::tformat("%s/", parent);
+				if (parent.len && rel != target) seed = string::tformat("%s/", parent);
 			}
 		}
 		self.fs.input.@change(cx ; kit::TextField* tf) {
@@ -374,32 +381,129 @@ fn bool reload_tab_at(Workspace* self, Cx* cx, sz idx, bool quiet) @private {
 	return true;
 }
 
-// shortcut: qbui gap kit::FileTree has no refresh() or row context menu, remove when qbui has it
 fn void refresh_file_tree(Workspace* self, Cx* cx) @private {
 	if (!self.root_dir.len) return;
+	self.tree.@change(cx ; kit::FileTree* ft) {
+		(void)ft.refresh();
+	};
+}
+
+<* Filter callback for `kit::FileTree.ignore_of`: skips VCS and build directories consistently with Quick Open. *>
+fn bool workspace_file_tree_ignore(void* data, kit::FileTreeRow* row) @private => is_skipped_workspace_entry(row.name);
+
+<* Decoration callback for `kit::FileTree.decor_of`: marks files with their Git working-tree color and badge. *>
+fn kit::FileDecor workspace_file_tree_decor(void* data, kit::FileTreeRow* row) @private {
+	Workspace* w = data;
+	if (!w || !row || row.is_dir || !row.path.len || !w.tasks.file_statuses.len()) return { };
 	@pool() {
-		self.tree.@change(cx ; kit::FileTree* ft) {
-			if (!ft.root.len) return;
-			List{String} expanded;
-			expanded.tinit();
-			foreach (&row : ft.rows) {
-				if (row.is_dir && row.expanded) expanded.push(row.path.tcopy());
+		String key = canonical_file_key(tmem, row.path);
+		if (try st = w.tasks.file_statuses.get(key)) {
+			Color c;
+			switch (st) {
+				case MODIFIED: c = w.tasks.git_color_modified;
+				case ADDED:
+				case UNTRACKED: c = w.tasks.git_color_added;
+				case DELETED: c = w.tasks.git_color_deleted;
+				case RENAMED: c = w.tasks.git_color_renamed;
+				case CLEAN: return { };
 			}
-			float saved_scroll = ft.scroll.y;
-			String saved_active = ft.active_path.tcopy();
-			String root_copy = ft.root.tcopy();
-			if (!ft.load(root_copy)) return;
-			foreach (dir_path : expanded) {
-				for (sz i = 0; i < ft.rows.len(); i++) {
-					if (ft.rows[i].is_dir && !ft.rows[i].expanded && ft.rows[i].path == dir_path) {
-						(void)ft.toggle(i);
-						break;
-					}
-				}
+			return { .color = c, .badge = st.badge };
+		}
+	};
+	return { };
+}
+
+<* Open the context menu for the file-tree row that was right-clicked (`FileTree.on_menu`). *>
+fn void Workspace.file_tree_menu(&self, Cx* cx) {
+	if (self.pending != NONE) return;
+	String target = self.tree.get(cx)!!.menu_path;
+	if (!target.len) return;
+	replace_string(&self.fs.menu_target, target);
+	bool is_dir = file::is_dir(target);
+	if (is_dir) {
+		cx.show_menu(
+			{
+				{
+					.label = "New File Here…",
+					.on = cx.handler(&Workspace.tree_menu_prompt, FsPromptMode.NEW_FILE),
+					.icon = qbui::icon(Lucide.FILE_PLUS),
+				},
+				{
+					.label = "New Folder Here…",
+					.on = cx.handler(&Workspace.tree_menu_prompt, FsPromptMode.NEW_FOLDER),
+					.icon = qbui::icon(Lucide.FOLDER_PLUS),
+				},
+				{ },
+				{
+					.label = "Rename…",
+					.on = cx.handler(&Workspace.tree_menu_prompt, FsPromptMode.RENAME_FILE),
+					.icon = qbui::icon(Lucide.PENCIL),
+				},
+				{
+					.label = "Delete…",
+					.on = cx.handler(&Workspace.tree_menu_prompt, FsPromptMode.CONFIRM_DELETE),
+					.icon = qbui::icon(Lucide.TRASH_2),
+				},
+				{ },
+				{
+					.label = "Copy Relative Path",
+					.on = cx.handler(&Workspace.tree_menu_copy_rel_path),
+					.icon = qbui::icon(Lucide.COPY),
+				},
 			}
-			if (saved_active.len) ft.set_active(saved_active);
-			ft.scroll.y = saved_scroll;
-		};
+		);
+		return;
+	}
+	cx.show_menu(
+		{
+			{
+				.label = "Open",
+				.on = cx.handler(&Workspace.tree_menu_open),
+				.icon = qbui::icon(Lucide.FILE_CODE),
+			},
+			{
+				.label = "New File in Folder…",
+				.on = cx.handler(&Workspace.tree_menu_prompt, FsPromptMode.NEW_FILE),
+				.icon = qbui::icon(Lucide.FILE_PLUS),
+			},
+			{ },
+			{
+				.label = "Rename…",
+				.on = cx.handler(&Workspace.tree_menu_prompt, FsPromptMode.RENAME_FILE),
+				.icon = qbui::icon(Lucide.PENCIL),
+			},
+			{
+				.label = "Delete…",
+				.on = cx.handler(&Workspace.tree_menu_prompt, FsPromptMode.CONFIRM_DELETE),
+				.icon = qbui::icon(Lucide.TRASH_2),
+			},
+			{ },
+			{
+				.label = "Copy Relative Path",
+				.on = cx.handler(&Workspace.tree_menu_copy_rel_path),
+				.icon = qbui::icon(Lucide.COPY),
+			},
+		}
+	);
+}
+
+fn void Workspace.tree_menu_open(&self, Cx* cx) {
+	if (!self.fs.menu_target.len) return;
+	@pool() {
+		(void)self.open_file(cx, self.fs.menu_target.tcopy());
+	};
+}
+
+fn void Workspace.tree_menu_prompt(&self, Cx* cx, FsPromptMode mode) {
+	@pool() {
+		self.start_fs_prompt_for(cx, mode, self.fs.menu_target.tcopy());
+	};
+}
+
+fn void Workspace.tree_menu_copy_rel_path(&self, Cx* cx) {
+	if (!self.fs.menu_target.len) return;
+	@pool() {
+		copy_tab_relative_path(self, cx, self.fs.menu_target.tcopy());
 	};
 }
 

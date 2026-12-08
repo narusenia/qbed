@@ -170,3 +170,45 @@ fn void file_tree_operations_create_rename_delete_and_preserve_expanded_folders(
 		test::eq(ws.get(&app)!!.tabs.len(), 0);
 	};
 }
+
+fn void file_tree_ignores_build_dirs_shows_git_decor_and_opens_row_context_menu() {
+	@pool() {
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_v082_tree_hooks");
+		if (path::exists(root)) (void)path::rmtree(root);
+		path::mkdir(root.tappend("src")!!, recursive: true)!!;
+		path::mkdir(root.tappend("build")!!, recursive: true)!!;
+		path::mkdir(root.tappend("node_modules")!!, recursive: true)!!;
+		defer (void)path::rmtree(root);
+
+		path::Path main_c3 = root.tappend("src/main.c3")!!;
+		file::save(main_c3, "module demo;\n")!!;
+		file::save(root.tappend("build/out.bin")!!, "x")!!;
+
+		App app;
+		defer app.free();
+		WorkspaceHandle ws = qbed_fs_test::@open_fs_ws(&app, root_dir: (String)root);
+
+		// ignore_of hides build/ and node_modules/, showing only src/.
+		kit::FileTree* ft = ws.get(&app)!!.tree.get(&app)!!;
+		test::eq(ft.rows.len(), 1);
+		test::eq(ft.rows[0].name, "src");
+
+		// Expand src/ and seed a MODIFIED Git status for src/main.c3 -> decor_of renders "M" badge.
+		ws.get(&app)!!.tree.@change(&app ; kit::FileTree* t) {
+			test::@check(t.toggle(0));
+		};
+		String key = qbed::canonical_file_key(tmem, (String)main_c3);
+		ws.get(&app)!!.tasks.file_statuses.set(key, qbed::GitFileStatus.MODIFIED);
+		ws.get(&app)!!.tree.notify(&app);
+		app.step();
+
+		Element* row = qbui::find_text(app.root_tree(), "main.c3");
+		test::@check(row != null);
+		test::@check(qbui::find_text(app.root_tree(), "M") != null, "Git status badge should render via decor_of");
+
+		// Right-clicking main.c3 triggers FileTree.on_menu and opens the row context menu.
+		app.click(row.rect.x + row.rect.w / 2, row.rect.y + row.rect.h / 2, qbui::RIGHT_BUTTON);
+		test::@check(app.menus.context_open, "FileTree right-click should open row context menu");
+		test::eq(ws.get(&app)!!.fs.menu_target, (String)main_c3);
+	};
+}

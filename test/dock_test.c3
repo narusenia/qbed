@@ -435,5 +435,12 @@ fn void dock_on_change_syncs_active_tab_tree_and_focus_on_click_and_reset_keeps_
 		app.step();
 		test::eq(ws.get(&app)!!.active, 1);
 		test::eq(ws.get(&app)!!.dock.get(&app)!!.active, ws.get(&app)!!.tabs[1].dock_panel);
+
+		// Right-clicking a document tab triggers Dock.on_menu and opens the tab context menu.
+		Element* tab_el = qbed_dock_test::find_doc_tab_text(app.root_tree(), "alpha.c3");
+		test::@check(tab_el != null);
+		app.click(tab_el.rect.x + tab_el.rect.w / 2, tab_el.rect.y + tab_el.rect.h / 2, qbui::RIGHT_BUTTON);
+		test::@check(app.menus.context_open, "document tab right-click should open tab context menu");
+		test::eq(ws.get(&app)!!.dock.get(&app)!!.menu_panel, ws.get(&app)!!.tabs[0].dock_panel);
 	};
 }

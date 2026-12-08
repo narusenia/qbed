@@ -56,6 +56,10 @@ struct GitTasksState {
 	ProcessId git_status_proc;
 	HashMap{String, GitFileStatus} file_statuses; // keyed by canonical file path
 	HashMap{String, GitFileStatus} file_statuses_pending;
+	Color git_color_modified;
+	Color git_color_added;
+	Color git_color_deleted;
+	Color git_color_renamed;
 	ProblemsFilter problems_filter;
 }
 
@@ -75,18 +79,9 @@ fn void GitTasksState.free(&self) {
 	if (self.git_branch_pending.ptr) self.git_branch_pending.free(mem);
 	if (self.git_diff_path.ptr) self.git_diff_path.free(mem);
 	self.git_diff_buf.free();
-	clear_git_status_map(&self.file_statuses);
 	self.file_statuses.free();
-	clear_git_status_map(&self.file_statuses_pending);
 	self.file_statuses_pending.free();
 	*self = { };
-}
-
-fn void clear_git_status_map(HashMap{String, GitFileStatus}* map) @private {
-	map.@each(; String k, GitFileStatus v) {
-		if (k.ptr) k.free(mem);
-	};
-	map.clear();
 }
 
 <*
@@ -329,6 +324,60 @@ fn void copy_tab_relative_path(Workspace* self, Cx* cx, String tab_path) @privat
 	};
 }
 
+<* Open the context menu for the document tab right-clicked in `Workspace.dock` (`Dock.on_menu`). *>
+fn void Workspace.dock_tab_menu(&self, Cx* cx) {
+	if (self.pending != NONE) return;
+	int panel = self.dock.get(cx)!!.menu_panel;
+	sz idx = find_tab_by_dock_panel(self, panel);
+	if (idx < 0) return;
+	ulong tab_id = self.tabs[idx].id;
+	bool has_path = self.tabs[idx].path.len > 0;
+	cx.show_menu(
+		{
+			{
+				.label = "Close",
+				.on = cx.handler(&Workspace.tab_menu_close, tab_id),
+				.icon = qbui::icon(Lucide.X),
+			},
+			{
+				.label = "Close Other Tabs",
+				.on = cx.handler(&Workspace.tab_menu_close_others, tab_id),
+				.disabled = self.tabs.len() <= 1,
+			},
+			{
+				.label = "Close All Tabs",
+				.on = cx.handler(&Workspace.close_all_tabs),
+			},
+			{ },
+			{
+				.label = "Copy Relative Path",
+				.on = cx.handler(&Workspace.tab_menu_copy_rel_path, tab_id),
+				.disabled = !has_path,
+				.icon = qbui::icon(Lucide.COPY),
+			},
+		}
+	);
+}
+
+fn void Workspace.tab_menu_close(&self, Cx* cx, ulong tab_id) {
+	if (self.pending != NONE) return;
+	sz idx = find_tab_by_id(self, tab_id);
+	if (idx >= 0) self.request_close_tab(cx, (usz)idx);
+}
+
+fn void Workspace.tab_menu_close_others(&self, Cx* cx, ulong tab_id) {
+	if (self.pending != NONE) return;
+	close_tabs_except_id(self, cx, tab_id);
+}
+
+fn void Workspace.tab_menu_copy_rel_path(&self, Cx* cx, ulong tab_id) {
+	sz idx = find_tab_by_id(self, tab_id);
+	if (idx < 0 || !self.tabs[idx].path.len) return;
+	@pool() {
+		copy_tab_relative_path(self, cx, self.tabs[idx].path.tcopy());
+	};
+}
+
 <* Format the active saved C3 file via `c3fmt` in the background and reload it cleanly on success. *>
 fn void Workspace.format_document(&self, Cx* cx) {
 	if (self.pending != NONE || self.active < 0) return;
@@ -409,7 +458,7 @@ fn void schedule_git_refresh(Workspace* self, Cx* cx) @private {
 	) ?? (ProcessId)0;
 
 	if ((ulong)self.tasks.git_status_proc) cx.end_process(self.tasks.git_status_proc);
-	clear_git_status_map(&self.tasks.file_statuses_pending);
+	self.tasks.file_statuses_pending.clear();
 	String[4] status_argv = { "git", "status", "--porcelain", "-uall" };
 	self.tasks.git_status_proc = cx.run_process(
 		{ .args = status_argv[..], .cwd = self.root_dir },
@@ -535,13 +584,7 @@ fn void Workspace.git_status_output(&self, Cx* cx, ProcessOutput output) {
 				@pool() {
 					if (try base = path::tnew(self.root_dir)) {
 						if (try full = base.tappend(rel)) {
-							String key = canonical_file_key(mem, (String)full);
-							if (try existing = self.tasks.file_statuses_pending.get(key)) {
-								self.tasks.file_statuses_pending.set(key, st);
-								key.free(mem);
-							} else {
-								self.tasks.file_statuses_pending.set(key, st);
-							}
+							self.tasks.file_statuses_pending.set(canonical_file_key(tmem, (String)full), st);
 						}
 					}
 				};
@@ -551,13 +594,13 @@ fn void Workspace.git_status_output(&self, Cx* cx, ProcessOutput output) {
 			cx.skip_render();
 		case EXITED:
 			self.tasks.git_status_proc = (ProcessId)0;
-			clear_git_status_map(&self.tasks.file_statuses);
+			self.tasks.file_statuses.clear();
 			if (output.exit_code == 0) {
 				self.tasks.file_statuses_pending.@each(; String k, GitFileStatus v) {
-					self.tasks.file_statuses.set(k.copy(mem), v);
+					self.tasks.file_statuses.set(k, v);
 				};
 			}
-			clear_git_status_map(&self.tasks.file_statuses_pending);
+			self.tasks.file_statuses_pending.clear();
 			self.tree.notify(cx);
 	}
 }
