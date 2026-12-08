@@ -664,79 +664,79 @@ fn void render_search_panel(Workspace* self, Cx* cx, Theme* t) @private {
 			};
 		}
 		cx.box({ .h = 1, .bg = t.border });
-		// shortcut: qbui gap Cx.@div does not defer self.close(), remove when qbui has it
-		// Never `return` early inside `cx.@div`; keep branches inside if/else so `cx.close()` always runs.
 		if (!self.root_dir.len) {
 			cx.text(
 				"Open a folder to search across files.",
 				{ .px = t.space * 3, .py = t.space * 2, .color = t.muted, .font_size = t.font_size.sm }
 			);
-		} else if (!self.search.matches.len()) {
+			return;
+		}
+		if (!self.search.matches.len()) {
 			String empty = self.search.searching ? "Searching…"
 				: (self.search.last_query.len ? "No matches found." : "Type a query and press Enter to search.");
 			cx.text(empty, { .px = t.space * 3, .py = t.space * 2, .color = t.muted, .font_size = t.font_size.sm });
-		} else {
-			Style list_style = {
-				.flex = COLUMN,
-				.grow = 1,
-				.bg = t.background,
-				.scroll = &self.search.scroll,
-				.scroll_bar = { .width = 5, .color = t.muted.alpha(72), .mode = AUTO_HIDE },
+			return;
+		}
+		Style list_style = {
+			.flex = COLUMN,
+			.grow = 1,
+			.bg = t.background,
+			.scroll = &self.search.scroll,
+			.scroll_bar = { .width = 5, .color = t.muted.alpha(72), .mode = AUTO_HIDE },
+		};
+		cx.@uniform_list(&self.search.scroll, self.search.matches.len(), SEARCH_ROW_HEIGHT, list_style ; sz idx) {
+			SearchMatch* m = &self.search.matches[idx];
+			Style row_style = {
+				.flex = ROW,
+				.align = CENTER,
+				.h = SEARCH_ROW_HEIGHT,
+				.gap = t.space * 2,
+				.px = t.space * 3,
+				.hover = { .bg = t.hover },
+				.cursor = POINTER,
 			};
-			cx.@uniform_list(&self.search.scroll, self.search.matches.len(), SEARCH_ROW_HEIGHT, list_style ; sz idx) {
-				SearchMatch* m = &self.search.matches[idx];
-				Style row_style = {
-					.flex = ROW,
-					.align = CENTER,
-					.h = SEARCH_ROW_HEIGHT,
-					.gap = t.space * 2,
-					.px = t.space * 3,
-					.hover = { .bg = t.hover },
-					.cursor = POINTER,
-				};
-				cx.@div(row_style, cx.on_click(&Workspace.open_search_match, (usz)idx)) {
-					cx.icon(kit::file_icon(m.rel_path), { .w = 12, .color = t.muted });
-					cx.textf(
-						"%s:%d",
-						m.rel_path,
-						m.line + 1,
-						style: { .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
-					);
-					TextRun[1] hl = {
-						{
-							.start = m.preview_match_start,
-							.end = m.preview_match_end,
-							.color = t.text,
-							.background = t.warning.alpha(72),
-						}
-					};
-					if (m.preview_match_end > m.preview_match_start && m.preview_match_end <= m.preview.len) {
-						cx.styled_text(
-							m.preview,
-							hl[..],
-							{
-								.font = self.font,
-								.color = t.text,
-								.font_size = t.font_size.sm,
-								.ellipsis = true,
-								.grow = 1,
-							}
-						);
-					} else {
-						cx.text(
-							m.preview,
-							{
-								.font = self.font,
-								.color = t.text,
-								.font_size = t.font_size.sm,
-								.ellipsis = true,
-								.grow = 1,
-							}
-						);
+			cx.@div(row_style, cx.on_click(&Workspace.open_search_match, (usz)idx)) {
+				cx.icon(kit::file_icon(m.rel_path), { .w = 12, .color = t.muted });
+				cx.textf(
+					"%s:%d",
+					m.rel_path,
+					m.line + 1,
+					style: { .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
+				);
+				TextRun[1] hl = {
+					{
+						.start = m.preview_match_start,
+						.end = m.preview_match_end,
+						.color = t.text,
+						.background = t.warning.alpha(72),
 					}
 				};
+				if (m.preview_match_end > m.preview_match_start && m.preview_match_end <= m.preview.len) {
+					cx.styled_text(
+						m.preview,
+						hl[..],
+						{
+							.font = self.font,
+							.color = t.text,
+							.font_size = t.font_size.sm,
+							.ellipsis = true,
+							.grow = 1,
+						}
+					);
+				} else {
+					cx.text(
+						m.preview,
+						{
+							.font = self.font,
+							.color = t.text,
+							.font_size = t.font_size.sm,
+							.ellipsis = true,
+							.grow = 1,
+						}
+					);
+				}
 			};
-		}
+		};
 	};
 }
 

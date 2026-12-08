@@ -677,67 +677,65 @@ fn void render_virtualized_output_panel(Workspace* self, Cx* cx, Theme* t) @priv
 			};
 		};
 		cx.box({ .h = 1, .bg = t.border });
-		// shortcut: qbui gap Cx.@div does not defer self.close(), remove when qbui has it
-		// Never `return` early inside `cx.@div`; keep branches inside if/else so `cx.close()` always runs.
 		if (!self.output_lines.len()) {
 			cx.text(
 				"No output yet.",
 				{ .px = t.space * 3, .py = t.space * 2, .color = t.muted, .font_size = t.font_size.sm }
 			);
-		} else {
-			Style list_style = {
-				.flex = COLUMN,
-				.grow = 1,
-				.bg = t.background,
-				.py = t.space,
-				.scroll = &self.output_scroll,
-				.scroll_bar = { .width = 5, .color = t.muted.alpha(72), .mode = AUTO_HIDE },
-			};
-			cx.@uniform_list(&self.output_scroll, self.output_lines.len(), OUTPUT_ROW_HEIGHT, list_style ; sz idx) {
-				String line = self.output_lines[idx];
-				String loc_path;
-				sz loc_line = 0;
-				sz loc_col = 0;
-				bool clickable = parse_output_location(line, &loc_path, &loc_line, &loc_col);
-				if (clickable) {
-					cx.@div(
-						{
-							.flex = ROW,
-							.align = CENTER,
-							.h = OUTPUT_ROW_HEIGHT,
-							.px = t.space * 3,
-							.hover = { .bg = t.hover },
-							.cursor = POINTER,
-						},
-						cx.on_click(&Workspace.open_output_line, (usz)idx)
-					) {
-						cx.text(
-							line,
-							{
-								.font = self.font,
-								.color = t.primary,
-								.font_size = t.font_size.sm,
-								.ellipsis = true,
-								.grow = 1,
-							}
-						);
-					};
-				} else {
-					cx.@div({ .flex = ROW, .align = CENTER, .h = OUTPUT_ROW_HEIGHT, .px = t.space * 3 }) {
-						cx.text(
-							line,
-							{
-								.font = self.font,
-								.color = t.muted,
-								.font_size = t.font_size.sm,
-								.ellipsis = true,
-								.grow = 1,
-							}
-						);
-					};
-				}
-			};
+			return;
 		}
+		Style list_style = {
+			.flex = COLUMN,
+			.grow = 1,
+			.bg = t.background,
+			.py = t.space,
+			.scroll = &self.output_scroll,
+			.scroll_bar = { .width = 5, .color = t.muted.alpha(72), .mode = AUTO_HIDE },
+		};
+		cx.@uniform_list(&self.output_scroll, self.output_lines.len(), OUTPUT_ROW_HEIGHT, list_style ; sz idx) {
+			String line = self.output_lines[idx];
+			String loc_path;
+			sz loc_line = 0;
+			sz loc_col = 0;
+			bool clickable = parse_output_location(line, &loc_path, &loc_line, &loc_col);
+			if (clickable) {
+				cx.@div(
+					{
+						.flex = ROW,
+						.align = CENTER,
+						.h = OUTPUT_ROW_HEIGHT,
+						.px = t.space * 3,
+						.hover = { .bg = t.hover },
+						.cursor = POINTER,
+					},
+					cx.on_click(&Workspace.open_output_line, (usz)idx)
+				) {
+					cx.text(
+						line,
+						{
+							.font = self.font,
+							.color = t.primary,
+							.font_size = t.font_size.sm,
+							.ellipsis = true,
+							.grow = 1,
+						}
+					);
+				};
+			} else {
+				cx.@div({ .flex = ROW, .align = CENTER, .h = OUTPUT_ROW_HEIGHT, .px = t.space * 3 }) {
+					cx.text(
+						line,
+						{
+							.font = self.font,
+							.color = t.muted,
+							.font_size = t.font_size.sm,
+							.ellipsis = true,
+							.grow = 1,
+						}
+					);
+				};
+			}
+		};
 	};
 }
 

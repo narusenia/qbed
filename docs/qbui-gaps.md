@@ -41,23 +41,6 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 - Smallest code: `src/editor_highlights.c3` (`overlay_bracket_runs`, `overlay_selection_occurrence_runs`) and `src/workspace.c3` (`TabSyntax.editor`).
 - Workaround in qbed: `shortcut:` `TabSyntax` stores `kit::Editor* editor` (safe because `entity::Slot.value` never moves, and cleared before `editor.release(cx)`).
 
-### Cx.@div does not defer self.close(), so an early return inside its body leaks an open element
-
-- Step: 13
-- Tried: Returning early for an empty state inside a `cx.@div(...) { if (empty) { cx.text("..."); return; } ... };` panel render helper (`render_search_panel` and `render_virtualized_output_panel`) called from `kit::@dock`.
-- Got: `Cx.@div` (`qbui_core` `src/element.c3:52-57`) calls `self.close()` after `@body()` instead of `defer self.close();`. An early `return` skips `self.close()`, leaving `Cx.parent` stuck inside the panel's div so subsequent dock panes (the editor) and later siblings (the status bar) get parented inside the sidebar column and collapse the whole window layout without any runtime assertion.
-- Expected: `Cx.@div` (and container macros like `Cx.@list` / `Cx.@uniform_list`) should `defer self.close();`, and `App.frame` should assert that `cx.parent == null` when an entity's `render` returns.
-- Smallest code:
-  ```c3
-  fn void render_panel(Cx* cx, bool empty) {
-      cx.@div({ .flex = COLUMN, .grow = 1 }) {
-          if (empty) { cx.text("Empty"); return; }
-      };
-  }
-  // Every element emitted after render_panel(cx, true) is parented inside its COLUMN div.
-  ```
-- Workaround in qbed: `shortcut:` comments in `src/search_panel.c3` (`render_search_panel`) and `src/git_tasks.c3` (`render_virtualized_output_panel`) replacing early `return` inside `cx.@div` with `if / else`.
-
 ### kit::Editor consumes Escape (SINGLE_CARET) even with a single collapsed caret and no popup
 
 - Step: 14
@@ -68,6 +51,16 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 - Workaround in qbed: `shortcut:` in `src/settings.c3` unbinds `escape` from `SINGLE_CARET` on `ed.keymap`, and `Workspace.editor_pane_key` runs `SINGLE_CARET` first when multiple carets, a selection, or a hover popup is active, then falls through to dismissing Signature Help or inline bars.
 
 ## Fixed
+
+### Cx.@div does not defer self.close(), so an early return inside its body leaks an open element
+
+- Step: 13
+- Tried: Returning early for an empty state inside a `cx.@div(...) { if (empty) { cx.text("..."); return; } ... };` panel render helper (`render_search_panel` and `render_virtualized_output_panel`) called from `kit::@dock`.
+- Got: `Cx.@div` (`qbui_core` `src/element.c3:52-57`) called `self.close()` after `@body()` instead of deferring it, so an early `return` left `Cx.parent` stuck inside the panel's div and collapsed subsequent siblings.
+- Expected: `Cx.@div` (and container macros) close their element when the body returns early.
+- Smallest code: `src/search_panel.c3` (`render_search_panel`), `src/git_tasks.c3` (`render_virtualized_output_panel`), and `test/search_test.c3` (`opening_search_panel_in_sidebar_or_bottom_keeps_sidebar_editor_and_status_bar_layout`).
+- Workaround in qbed: removed (restored early `return` inside `cx.@div` in `src/search_panel.c3` and `src/git_tasks.c3`).
+- Fixed in qbui `v0.8.4`: `cx.@div`, `cx.@popup`, shader elements, and list rows now close their element when the body returns early (`kit::@dock` bodies still must not return early).
 
 ### TextRun has no overlay/merge helper for layering highlights
 
