@@ -147,7 +147,8 @@ fn int main(String[] args) {
 			layout_json: saved_layout,
 			config_dir: cfg_dir,
 			watch_settings: cfg_dir.len > 0,
-			watch_workspace: startup_root.len > 0
+			watch_workspace: startup_root.len > 0,
+			enable_git: startup_root.len > 0
 		);
 		Workspace* w = ws.get(&app)!!;
 		app.follow_system_theme(w.settings.light_theme, w.settings.dark_theme);
@@ -184,6 +185,11 @@ fn int main(String[] args) {
 					sz active_idx = find_tab_by_canonical_path(wk, saved_session.active_path);
 					if (active_idx >= 0) wk.select_tab(cx, (usz)active_idx);
 				}
+			};
+		}
+		if (startup_root.len > 0) {
+			ws.@update(&app ; cx, wk) {
+				schedule_git_refresh(wk, cx);
 			};
 		}
 	};

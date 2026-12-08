@@ -19,7 +19,11 @@ enum CommandId : (String key_name) {
 	QUICK_OPEN_FILE { "quick_open_file" },
 	SAVE { "save" },
 	SAVE_AS { "save_as" },
+	SAVE_ALL { "save_all" },
 	CLOSE_TAB { "close_tab" },
+	CLOSE_OTHER_TABS { "close_other_tabs" },
+	CLOSE_ALL_TABS { "close_all_tabs" },
+	COPY_RELATIVE_PATH { "copy_relative_path" },
 	CLOSE_WINDOW { "close_window" },
 	UNDO { "undo" },
 	REDO { "redo" },
@@ -48,6 +52,9 @@ enum CommandId : (String key_name) {
 	GO_TO_DEFINITION { "go_to_definition" },
 	SHOW_HOVER { "show_hover" },
 	NEXT_DIAGNOSTIC { "next_diagnostic" },
+	FORMAT_DOCUMENT { "format_document" },
+	RUN_TESTS { "run_tests" },
+	RUN_BUILD { "run_build" },
 	RESTART_LSP { "restart_lsp" },
 	COMMAND_PALETTE { "command_palette" },
 	NEXT_TAB { "next_tab" },
@@ -56,6 +63,7 @@ enum CommandId : (String key_name) {
 	TOGGLE_SEARCH { "toggle_search" },
 	TOGGLE_PROBLEMS { "toggle_problems" },
 	TOGGLE_OUTPUT { "toggle_output" },
+	CLEAR_OUTPUT { "clear_output" },
 	RESET_LAYOUT { "reset_layout" },
 	TOGGLE_WRAP { "toggle_wrap" },
 	TOGGLE_WHITESPACE { "toggle_whitespace" },
@@ -105,7 +113,11 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 	{ QUICK_OPEN_FILE, FILE, "Quick Open File…", "File: Quick Open File…", "primary+p", false, false, false },
 	{ SAVE, FILE, "Save", "File: Save", "primary+s", true, false, true },
 	{ SAVE_AS, FILE, "Save As…", "File: Save As…", "primary+shift+s", true, false, false },
+	{ SAVE_ALL, FILE, "Save All", "File: Save All", "primary+alt+s", false, false, false },
 	{ CLOSE_TAB, FILE, "Close Tab", "File: Close Tab", "primary+w", false, false, true },
+	{ CLOSE_OTHER_TABS, FILE, "Close Other Tabs", "File: Close Other Tabs", "", true, false, false },
+	{ CLOSE_ALL_TABS, FILE, "Close All Tabs", "File: Close All Tabs", "", false, false, false },
+	{ COPY_RELATIVE_PATH, FILE, "Copy Relative Path", "File: Copy Relative Path", "", true, false, false },
 	{ CLOSE_WINDOW, FILE, "Close Window", "File: Close Window", "primary+shift+w", false, false, false },
 	{ UNDO, EDIT, "Undo", "Edit: Undo", "primary+z", true, true, false },
 	{ REDO, EDIT, "Redo", "Edit: Redo", "primary+shift+z", true, true, false },
@@ -152,6 +164,9 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 	{ GO_TO_DEFINITION, EDIT, "Go to Definition", "Code: Go to Definition", "f12", true, false, false },
 	{ SHOW_HOVER, EDIT, "Show Hover", "Code: Show Hover", "primary+k", true, false, false },
 	{ NEXT_DIAGNOSTIC, EDIT, "Next Diagnostic", "Code: Next Diagnostic", "f8", true, false, false },
+	{ FORMAT_DOCUMENT, EDIT, "Format Document", "Code: Format Document", "alt+shift+f", true, false, false },
+	{ RUN_TESTS, EDIT, "Run Tests", "Tasks: Run Tests (c3ro test)", "", false, false, true },
+	{ RUN_BUILD, EDIT, "Build Project", "Tasks: Build Project (c3ro build)", "", false, false, false },
 	{ RESTART_LSP, EDIT, "Restart Language Server", "Code: Restart Language Server", "", false, false, false },
 	{
 		COMMAND_PALETTE,
@@ -169,6 +184,7 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 	{ TOGGLE_SEARCH, VIEW, "Search", "View: Toggle Search", "", false, false, false },
 	{ TOGGLE_PROBLEMS, VIEW, "Problems", "View: Toggle Problems", "primary+j", false, false, false },
 	{ TOGGLE_OUTPUT, VIEW, "Output", "View: Toggle Output", "primary+shift+j", false, false, false },
+	{ CLEAR_OUTPUT, VIEW, "Clear Output", "View: Clear Output", "", false, false, false },
 	{ RESET_LAYOUT, VIEW, "Reset Layout", "View: Reset Layout", "", false, false, false },
 	{ TOGGLE_WRAP, VIEW, "Wrap Lines", "View: Toggle Wrap Lines", "", false, false, true },
 	{ TOGGLE_WHITESPACE, VIEW, "Show Whitespace", "View: Cycle Show Whitespace", "", false, false, false },
@@ -199,9 +215,13 @@ fn Icon command_icon(CommandId id) {
 		case OPEN_FOLDER: return qbui::icon(Lucide.FOLDER);
 		case QUICK_OPEN_FILE: return qbui::icon(Lucide.SEARCH);
 		case SAVE:
-		case SAVE_AS: return qbui::icon(Lucide.SAVE);
+		case SAVE_AS:
+		case SAVE_ALL: return qbui::icon(Lucide.SAVE);
 		case CLOSE_TAB:
+		case CLOSE_OTHER_TABS:
+		case CLOSE_ALL_TABS:
 		case CLOSE_WINDOW: return qbui::icon(Lucide.X);
+		case COPY_RELATIVE_PATH: return qbui::icon(Lucide.COPY);
 		case UNDO: return qbui::icon(Lucide.UNDO_2);
 		case REDO: return qbui::icon(Lucide.REDO_2);
 		case CUT: return qbui::icon(Lucide.SCISSORS);
@@ -221,6 +241,9 @@ fn Icon command_icon(CommandId id) {
 		case GO_TO_DEFINITION: return qbui::icon(Lucide.EXTERNAL_LINK);
 		case SHOW_HOVER: return qbui::icon(Lucide.INFO);
 		case NEXT_DIAGNOSTIC: return qbui::icon(Lucide.TRIANGLE_ALERT);
+		case FORMAT_DOCUMENT: return qbui::icon(Lucide.FILE_CODE);
+		case RUN_TESTS:
+		case RUN_BUILD: return qbui::icon(Lucide.PLAY);
 		case RESTART_LSP: return qbui::icon(Lucide.REFRESH_CW);
 		case COMMAND_PALETTE: return qbui::icon(Lucide.COMMAND);
 		case NEXT_TAB: return qbui::icon(Lucide.CHEVRON_RIGHT);
@@ -228,6 +251,7 @@ fn Icon command_icon(CommandId id) {
 		case TOGGLE_SIDEBAR: return qbui::icon(Lucide.PANEL_LEFT);
 		case TOGGLE_PROBLEMS: return qbui::icon(Lucide.TRIANGLE_ALERT);
 		case TOGGLE_OUTPUT: return qbui::icon(Lucide.TERMINAL);
+		case CLEAR_OUTPUT: return qbui::icon(Lucide.TRASH_2);
 		case RESET_LAYOUT: return qbui::icon(Lucide.REFRESH_CW);
 		case TOGGLE_WHITESPACE: return qbui::icon(Lucide.EYE);
 		case ZOOM_IN: return qbui::icon(Lucide.PLUS);

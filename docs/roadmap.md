@@ -15,7 +15,7 @@ qbed stayed a local repository until every step below was done; it was then publ
 | 9 | Done | Workspace file watching (external change reload & conflict prompt) and file tree operations (refresh, create, rename, delete) | External edits reload clean tabs, warn on dirty tabs, and files can be created, renamed and deleted from the workspace |
 | 10 | Done | Whitespace / tab visualization, code editing actions (comment toggle, line move/duplicate, select next occurrence, indent/outdent), `settings.json` (font, size, tab width, wrap, whitespace, format on save), font zoom, session restore and multi-file CLI args | Tab characters and whitespace can be visualized, editor settings live-reload from `settings.json`, and reopening restores folder and tabs |
 | 11 | Done | Document symbols / outline (`Cmd/Ctrl+Shift+O`), breadcrumbs bar, navigate back/forward history, multi-definition picker and LSP restart / polish | Jumping to tree-sitter symbols, navigating back/forward, picking among multiple definitions and restarting `ccu-lsp` all work |
-| 12 | In Progress | Task & formatter runner (`c3fmt`, `c3ro test`, `c3ro build`), virtualized Output panel with clickable error lines, Problems filtering, tab QoL (`Save All`, large-file guard) and lightweight Git status / diff gutter | Running tests/formatters streams into Output with clickable locations and Git branch + diff markers show in the editor |
+| 12 | Done | Task & formatter runner (`c3fmt`, `c3ro test`, `c3ro build`), virtualized Output panel with clickable error lines, Problems filtering, tab QoL (`Save All`, large-file guard) and lightweight Git status / diff gutter | Running tests/formatters streams into Output with clickable locations and Git branch + diff markers show in the editor |
 
 ## Look
 

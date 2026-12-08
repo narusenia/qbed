@@ -38,6 +38,7 @@ struct TabSyntax {
 	rope::Buffer* buffer;
 	List{lsp::Diagnostic} diagnostics; // owned diagnostics for gutter and text underlines
 	List{syntax::DocumentSymbol} symbols; // cached document symbols for outline and breadcrumbs
+	List{GitLineMark} git_marks; // per-line Git diff gutter indicators
 	bool symbols_ready;
 	ulong symbols_revision;
 	syntax::Language symbols_language;
@@ -110,7 +111,9 @@ struct Workspace {
 	NavHistory nav; // back/forward cursor navigation history
 	Scroll problems_scroll; // vertical scroll for the Problems panel
 	Scroll output_scroll; // vertical scroll for the Output panel
-	DString output; // workspace activity log shown in the Output panel
+	DString output; // workspace activity log text kept alongside `output_lines`
+	List{String} output_lines; // bounded line list rendered by the virtualized Output panel
+	GitTasksState tasks; // background task runner, Problems filter and Git branch state
 	String root_dir; // heap path of the open workspace folder; empty when none
 	String status; // heap transient message for the status bar; empty when none
 	String startup_settings_warning; // heap warning summary queued at startup until first render can toast it
@@ -137,7 +140,8 @@ fn entity::Handle{Workspace} create_workspace(
 	String layout_json = "",
 	String config_dir = "",
 	bool watch_settings = false,
-	bool watch_workspace = false
+	bool watch_workspace = false,
+	bool enable_git = false
 ) {
 	kit::FileTree ft = kit::file_tree(root_dir);
 	ft.look_of = &workspace_file_tree_look;
@@ -180,6 +184,7 @@ fn entity::Handle{Workspace} create_workspace(
 		.watch_settings = watch_settings,
 		.watch_workspace = watch_workspace,
 		.fs = { .input = entity::create(app, fs_tf) },
+		.tasks = { .git_enabled = enable_git },
 		.follows_system_theme = true,
 	};
 	ws.tabs.init(mem);
@@ -190,6 +195,7 @@ fn entity::Handle{Workspace} create_workspace(
 	ws.nav.init();
 	ws.search.matches.init(mem);
 	ws.output.init(mem);
+	ws.output_lines.init(mem);
 	ws.lsp.init(enable_lsp);
 	ws.settings = alloc::new(mem, Settings);
 	ws.settings.init(config_dir);
@@ -270,6 +276,11 @@ fn void Workspace.free(&self) {
 	self.palette_definitions.free();
 	self.nav.free();
 	self.output.free();
+	foreach (s : self.output_lines) {
+		if (s.ptr) s.free(mem);
+	}
+	self.output_lines.free();
+	self.tasks.free();
 	if (self.root_dir.ptr) self.root_dir.free(mem);
 	if (self.status.ptr) self.status.free(mem);
 	if (self.startup_settings_warning.ptr) self.startup_settings_warning.free(mem);
@@ -358,11 +369,12 @@ fn void Workspace.set_status(&self, String message, bool is_error = false) {
 	self.status_error = is_error;
 }
 
-<* Append one line to the workspace's Output panel log. *>
+<* Append one or more lines to the workspace's Output panel log. *>
 fn void Workspace.append_output(&self, String line) {
 	if (!line.len) return;
 	self.output.append_string(line);
-	self.output.append_char('\n');
+	if (line[^1] != '\n') self.output.append_char('\n');
+	append_output_lines(self, line);
 }
 
 <* Open a new empty untitled tab and focus its editor. *>
@@ -479,6 +491,7 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 		}
 		lsp_tab_opened(self, cx, &self.tabs[self.active]);
 		sync_tree_active(self, cx);
+		schedule_git_refresh(self, cx);
 		self.set_status("");
 		logging::info("opened %s", target);
 		self.append_output(string::tformat("opened %s", target));
@@ -505,6 +518,7 @@ fn void Workspace.select_tab(&self, Cx* cx, usz index) {
 		if (panel >= 0) d.set_hidden(panel, false);
 	};
 	sync_tree_active(self, cx);
+	schedule_git_refresh(self, cx);
 	cx.focus(self.tabs[self.active].editor);
 }
 
@@ -529,6 +543,7 @@ fn void Workspace.dock_active_changed(&self, Cx* cx) {
 	if (idx < 0 || idx == self.active) return cx.skip_render();
 	self.active = idx;
 	sync_tree_active(self, cx);
+	schedule_git_refresh(self, cx);
 	if (self.pending == NONE && !self.settings_open && !self.palette_open(cx)) {
 		cx.focus(self.tabs[idx].editor);
 	}
@@ -580,6 +595,7 @@ fn bool Workspace.open_folder(&self, Cx* cx, String dir) {
 		}
 		replace_string(&self.root_dir, target);
 		sync_workspace_watch(self, cx);
+		schedule_git_refresh(self, cx);
 		lsp_restart_for_root(self, cx);
 		self.dock.@change(cx ; kit::Dock* d) {
 			dock_show_panel(d, PANEL_FILES);
@@ -953,7 +969,11 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case QUICK_OPEN_FILE: self.open_file_search(cx);
 		case SAVE: self.save(cx);
 		case SAVE_AS: self.save_as(cx);
+		case SAVE_ALL: self.save_all(cx);
 		case CLOSE_TAB: self.close_active_tab(cx);
+		case CLOSE_OTHER_TABS: self.close_other_tabs(cx);
+		case CLOSE_ALL_TABS: self.close_all_tabs(cx);
+		case COPY_RELATIVE_PATH: self.copy_relative_path(cx);
 		case CLOSE_WINDOW: self.request_close(cx);
 		case UNDO: self.edit(cx, kit::TextAction.UNDO);
 		case REDO: self.edit(cx, kit::TextAction.REDO);
@@ -982,6 +1002,9 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case GO_TO_DEFINITION: self.go_to_definition(cx);
 		case SHOW_HOVER: self.show_hover(cx);
 		case NEXT_DIAGNOSTIC: self.next_diagnostic(cx);
+		case FORMAT_DOCUMENT: self.format_document(cx);
+		case RUN_TESTS: self.run_tests(cx);
+		case RUN_BUILD: self.run_build(cx);
 		case RESTART_LSP: self.restart_lsp(cx);
 		case COMMAND_PALETTE: self.open_command_palette(cx);
 		case NEXT_TAB: self.cycle_tab(cx, 1);
@@ -990,6 +1013,7 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case TOGGLE_SEARCH: self.toggle_search(cx);
 		case TOGGLE_PROBLEMS: self.toggle_problems(cx);
 		case TOGGLE_OUTPUT: self.toggle_output(cx);
+		case CLEAR_OUTPUT: self.clear_output(cx);
 		case RESET_LAYOUT: self.reset_layout(cx);
 		case TOGGLE_WRAP: self.toggle_wrap(cx);
 		case TOGGLE_WHITESPACE: self.cycle_whitespace(cx);
@@ -1416,6 +1440,7 @@ fn Tab finish_tab(
 	state.tree.parse(self.syntax, text);
 	state.diagnostics.init(mem);
 	state.symbols.init(mem);
+	state.git_marks.init(mem);
 
 	ed.hook_data = state;
 	ed.highlight = &workspace_editor_highlight;
@@ -1442,6 +1467,7 @@ fn void free_tab_syntax(TabSyntax* state) @private {
 	state.diagnostics.free();
 	syntax::free_document_symbols(&state.symbols, mem);
 	state.symbols.free();
+	state.git_marks.free();
 	state.tree.free();
 	alloc::free(mem, state);
 }
@@ -1585,6 +1611,15 @@ fn bool save_tab_to(Workspace* self, Cx* cx, sz index, String path) @private {
 	};
 	if (is_active_settings_file(self, tab.path)) {
 		self.reload_settings(cx, from_watcher: false);
+	}
+	schedule_git_refresh(self, cx);
+	if (self.settings && self.settings.editor.format_on_save && tab.syntax
+		&& tab.syntax.tree.language == syntax::Language.C3
+		&& tab.path.len) {
+		@pool() {
+			String[2] fmt_argv = { "c3fmt", tab.path };
+			spawn_workspace_task(self, cx, "Format on Save", fmt_argv[..], reload_path: tab.path);
+		};
 	}
 	return true;
 }
@@ -1908,44 +1943,89 @@ fn void render_document_pane(Workspace* self, Cx* cx, Theme* t, kit::Dock* dock,
 }
 
 fn void render_problems_panel(Workspace* self, Cx* cx, Theme* t) @private {
-	Style scroll_style = {
-		.flex = COLUMN,
-		.grow = 1,
-		.bg = t.background,
-		.py = t.space,
-		.scroll = &self.problems_scroll,
-		.scroll_bar = { .width = 5, .color = t.muted.alpha(72), .mode = AUTO_HIDE },
-	};
-	cx.@div(scroll_style) {
-		sz shown = 0;
-		foreach (&tab : self.tabs) {
-			if (!tab.syntax || !tab.syntax.diagnostics.len()) continue;
-			String file_label = display_path(tab.path, self.root_dir);
-			foreach (di, &d : tab.syntax.diagnostics) {
-				render_problem_row(cx, t, d, file_label, { .tab_id = tab.id, .diag_index = di });
-				shown++;
+	Tab* active = self.active_tab();
+	ProblemsFilter filter = self.tasks.problems_filter;
+	cx.@div({ .flex = COLUMN, .grow = 1, .bg = t.background }) {
+		cx.@div(
+			{
+				.flex = ROW,
+				.align = CENTER,
+				.gap = t.space,
+				.px = t.space * 3,
+				.py = t.space,
+				.bg = t.surface,
 			}
-		}
-		@pool() {
-			foreach (ui, uri : self.lsp.diagnostic_uris) {
-				String fs_path = lsp::uri_to_path(tmem, uri);
-				if (is_open_in_tabs(self, fs_path)) continue;
-				List{lsp::Diagnostic}? list = self.lsp.diagnostics.get(uri);
-				if (catch list) continue;
-				if (!list.len()) continue;
-				String file_label = display_path(fs_path, self.root_dir);
-				foreach (di, &d : list) {
-					render_problem_row(cx, t, d, file_label, { .uri_index = ui, .diag_index = di });
+		) {
+			render_search_flag_btn(
+				cx,
+				t,
+				"All",
+				"Show all problems",
+				filter == ALL,
+				cx.on_click(&Workspace.set_problems_filter, ProblemsFilter.ALL)
+			);
+			render_search_flag_btn(
+				cx,
+				t,
+				"Errors",
+				"Show errors only",
+				filter == ERRORS_ONLY,
+				cx.on_click(&Workspace.set_problems_filter, ProblemsFilter.ERRORS_ONLY)
+			);
+			render_search_flag_btn(
+				cx,
+				t,
+				"Current File",
+				"Show problems in active file only",
+				filter == ACTIVE_FILE,
+				cx.on_click(&Workspace.set_problems_filter, ProblemsFilter.ACTIVE_FILE)
+			);
+		};
+		cx.box({ .h = 1, .bg = t.border });
+		Style scroll_style = {
+			.flex = COLUMN,
+			.grow = 1,
+			.bg = t.background,
+			.py = t.space,
+			.scroll = &self.problems_scroll,
+			.scroll_bar = { .width = 5, .color = t.muted.alpha(72), .mode = AUTO_HIDE },
+		};
+		cx.@div(scroll_style) {
+			sz shown = 0;
+			foreach (&tab : self.tabs) {
+				if (!tab.syntax || !tab.syntax.diagnostics.len()) continue;
+				if (filter == ACTIVE_FILE && (!active || tab.id != active.id)) continue;
+				String file_label = display_path(tab.path, self.root_dir);
+				foreach (di, &d : tab.syntax.diagnostics) {
+					if (filter == ERRORS_ONLY && d.severity != ERROR) continue;
+					render_problem_row(cx, t, d, file_label, { .tab_id = tab.id, .diag_index = di });
 					shown++;
 				}
 			}
+			if (filter != ACTIVE_FILE) {
+				@pool() {
+					foreach (ui, uri : self.lsp.diagnostic_uris) {
+						String fs_path = lsp::uri_to_path(tmem, uri);
+						if (is_open_in_tabs(self, fs_path)) continue;
+						List{lsp::Diagnostic}? list = self.lsp.diagnostics.get(uri);
+						if (catch list) continue;
+						if (!list.len()) continue;
+						String file_label = display_path(fs_path, self.root_dir);
+						foreach (di, &d : list) {
+							if (filter == ERRORS_ONLY && d.severity != ERROR) continue;
+							render_problem_row(cx, t, d, file_label, { .uri_index = ui, .diag_index = di });
+							shown++;
+						}
+					}
+				};
+			}
+			if (!shown) {
+				cx.text(
+					"No problems.",
+					{ .px = t.space * 3, .py = t.space, .color = t.muted, .font_size = t.font_size.sm }
+				);
+			}
 		};
-		if (!shown) {
-			cx.text(
-				"No problems.",
-				{ .px = t.space * 3, .py = t.space, .color = t.muted, .font_size = t.font_size.sm }
-			);
-		}
 	};
 }
 
@@ -1984,25 +2064,7 @@ fn bool is_open_in_tabs(Workspace* self, String fs_path) @private {
 }
 
 fn void render_output_panel(Workspace* self, Cx* cx, Theme* t) @private {
-	Style scroll_style = {
-		.flex = COLUMN,
-		.grow = 1,
-		.bg = t.background,
-		.px = t.space * 3,
-		.py = t.space * 2,
-		.scroll = &self.output_scroll,
-		.scroll_bar = { .width = 5, .color = t.muted.alpha(72), .mode = AUTO_HIDE },
-	};
-	cx.@div(scroll_style) {
-		if (!self.output.len()) {
-			cx.text("No output yet.", { .color = t.muted, .font_size = t.font_size.sm });
-		} else {
-			cx.text(
-				self.output.str_view(),
-				{ .font = self.font, .color = t.muted, .font_size = t.font_size.sm, .line_height = 1.4f }
-			);
-		}
-	};
+	render_virtualized_output_panel(self, cx, t);
 }
 
 fn void render_empty_editor(Workspace* self, Cx* cx, Theme* t) @private {
@@ -2087,6 +2149,13 @@ fn void render_status_bar(
 			"Toggle Sidebar"
 		);
 		cx.box({ .w = 1, .h = 14, .bg = t.border });
+		if (self.tasks.git_branch.len) {
+			cx.@div({ .flex = ROW, .align = CENTER, .gap = t.space }) {
+				cx.icon(Lucide.GIT_BRANCH, { .w = 12, .color = t.muted });
+				cx.text(self.tasks.git_branch, { .color = t.muted, .font_size = t.font_size.sm, .nowrap = true });
+			};
+			cx.box({ .w = 1, .h = 14, .bg = t.border });
+		}
 		cx.@div({ .flex = ROW, .align = CENTER, .gap = t.space * 2, .grow = 1 }) {
 			if (modified) cx.box({ .w = 6, .h = 6, .rounded = 3, .bg = t.primary });
 			String label = active ? display_path(active.path, self.root_dir)

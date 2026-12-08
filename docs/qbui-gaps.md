@@ -106,6 +106,33 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 - Smallest code: `qbui_kit` `src/editor.c3:849-864` (`hover_popup`) and `src/lsp_session.c3` (`format_hover_plain`).
 - Workaround in qbed: `format_hover_plain` in `src/lsp_session.c3` strips fenced code delimiters to plain text.
 
+### No streaming child-process helper in qbui
+
+- Step: 12
+- Tried: Running project build/test tasks (`c3ro test`, `c3ro build`) and `c3fmt` from qbed and streaming their stdout/stderr lines incrementally into the Output panel.
+- Got: `Handle.spawn` / `Cx.spawn` only supports one-shot task return values (no incremental line/chunk callback or cancellation handle), and `std::os::process::spawn` has no `cwd` option, forcing apps to buffer full output in a `LibcAllocator` worker until the child exits.
+- Expected: A `Handle.watch`-style streaming child-process helper (with `cwd:`, `env:`, incremental stdout/stderr delivery, and cancellation on entity release / `App.free`).
+- Smallest code: `src/git_tasks.c3` (`spawn_workspace_task`, `run_task_worker`, `run_process_capture`).
+- Workaround in qbed: `shortcut:` one-shot `cx.spawn(&run_task_worker, job)` collecting up to 512 KiB until exit in `src/git_tasks.c3`.
+
+### kit::Dock has no right-click context menu hook on document tabs
+
+- Step: 12
+- Tried: Adding a right-click context menu on document tabs (`Close Other Tabs`, `Close All Tabs`, `Copy Relative Path`).
+- Got: `kit::Dock` exposes `on_change` and `on_close` for document tabs, but no `on_context_menu` / `on_right_click` handler reporting which tab was right-clicked.
+- Expected: `dock.on_context_menu(cx, cx.handler(&Workspace.tab_context_menu))` setting `dock.context_panel` (like `dock.closing` on `on_close`).
+- Smallest code: `src/commands.c3` and `src/git_tasks.c3` (`close_other_tabs`, `close_all_tabs`, `copy_relative_path`).
+- Workaround in qbed: tab actions are exposed in the File menu and Command Palette.
+
+### kit::FileTree has no per-row color or badge hook for Git status
+
+- Step: 12
+- Tried: Highlighting Git modified / untracked filenames and adding status badges (`M`, `U`) inside the workspace sidebar file tree.
+- Got: `kit::FileTree` (`qbui_kit` `src/headless/file_tree.c3`) only lets apps customize per-row icons via `icon_of`, with no callback for per-row text color or trailing badge text.
+- Expected: A per-row decoration hook (or optional color/badge fields returned by a callback) on `kit::FileTree`.
+- Smallest code: `src/git_tasks.c3` (`git_status_task`, `apply_git_status_result`).
+- Workaround in qbed: qbed shows the Git branch in the status bar and per-line diff markers in `kit::Editor`'s gutter.
+
 ## Fixed
 
 ### No file-watching API in qbui

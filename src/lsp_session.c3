@@ -20,6 +20,8 @@ enum WorkspaceMsgKind {
 	LSP_FRAME, // one Content-Length framed payload (or empty on EOF) read by Handle.spawn
 	SYNC_LSP_DOCS, // debounced didChange flush for dirty C3 tabs
 	PROJECT_SEARCH_DONE, // completed workspace-wide text search result
+	TASK_DONE, // completed background task or formatter run
+	GIT_STATUS_DONE, // completed background Git branch and active-file diff refresh
 }
 
 <* Message delivered to `Workspace.update` by background tasks and debounce timers. *>
@@ -28,6 +30,8 @@ struct WorkspaceMsg {
 	ulong session; // matches `LspState.session` for LSP_FRAME
 	String raw_frame; // LibcAllocator-owned raw JSON payload (empty on EOF)
 	ProjectSearchResult* search_result; // LibcAllocator-owned payload for PROJECT_SEARCH_DONE
+	TaskResult* task_result; // LibcAllocator-owned payload for TASK_DONE
+	GitStatusResult* git_result; // LibcAllocator-owned payload for GIT_STATUS_DONE
 }
 
 <* Input passed to the `Handle.spawn` worker that reads one framed LSP message from stdout. *>
@@ -191,6 +195,10 @@ fn void Workspace.update(&self, Cx* cx, WorkspaceMsg msg) {
 			cx.skip_render();
 		case PROJECT_SEARCH_DONE:
 			apply_project_search_result(self, msg.search_result);
+		case TASK_DONE:
+			apply_task_result(self, cx, msg.task_result);
+		case GIT_STATUS_DONE:
+			apply_git_status_result(self, cx, msg.git_result);
 	}
 }
 
@@ -914,30 +922,47 @@ fn bool is_ident_byte(char c) @private {
 
 fn void workspace_editor_marker(void* data, Cx* cx, sz row) @private {
 	TabSyntax* state = data;
-	if (!state || !state.diagnostics.len()) return;
-	lsp::Diagnostic* diag = first_diagnostic_in_list(&state.diagnostics, row);
-	if (!diag) return;
+	if (!state) return;
 	Theme* t = cx.theme();
-	Color color = diagnostic_color(t, diag.severity);
-	Lucide icon = diagnostic_icon(diag.severity);
-	Style mark_style = {
-		.w = DIAGNOSTIC_GUTTER_WIDTH,
-		.h = DIAGNOSTIC_GUTTER_WIDTH,
-		.align = CENTER,
-		.justify = CENTER,
-		.cursor = POINTER,
-	};
-	String tip = diag.message.len ? diag.message : "Diagnostic";
-	kit::@tooltip(cx, tip, mark_style, side: RIGHT) {
-		if (state.workspace.generation) {
-			cx.@div(
-				{ .w = DIAGNOSTIC_GUTTER_WIDTH, .h = DIAGNOSTIC_GUTTER_WIDTH, .align = CENTER, .justify = CENTER },
-				cx.on_click(state.workspace, &Workspace.focus_diagnostic_line, (usz)row)
-			) {
-				cx.icon(icon, { .w = 11, .color = color });
+	GitLineState git_state = git_line_state_at(&state.git_marks, row);
+	lsp::Diagnostic* diag = state.diagnostics.len() ? first_diagnostic_in_list(&state.diagnostics, row) : null;
+	if (git_state == NONE && !diag) return;
+
+	cx.@div(
+		{
+			.flex = ROW,
+			.align = CENTER,
+			.w = DIAGNOSTIC_GUTTER_WIDTH,
+			.h = DIAGNOSTIC_GUTTER_WIDTH,
+		}
+	) {
+		if (git_state != NONE) {
+			Color gc = git_state == ADDED ? t.success : (git_state == MODIFIED ? t.warning : t.danger);
+			cx.box({ .w = 2, .h = DIAGNOSTIC_GUTTER_WIDTH - 4, .rounded = 1, .bg = gc });
+		}
+		if (diag) {
+			Color color = diagnostic_color(t, diag.severity);
+			Lucide icon = diagnostic_icon(diag.severity);
+			Style mark_style = {
+				.grow = 1,
+				.h = DIAGNOSTIC_GUTTER_WIDTH,
+				.align = CENTER,
+				.justify = CENTER,
+				.cursor = POINTER,
 			};
-		} else {
-			cx.icon(icon, { .w = 11, .color = color });
+			String tip = diag.message.len ? diag.message : "Diagnostic";
+			kit::@tooltip(cx, tip, mark_style, side: RIGHT) {
+				if (state.workspace.generation) {
+					cx.@div(
+						{ .grow = 1, .h = DIAGNOSTIC_GUTTER_WIDTH, .align = CENTER, .justify = CENTER },
+						cx.on_click(state.workspace, &Workspace.focus_diagnostic_line, (usz)row)
+					) {
+						cx.icon(icon, { .w = 11, .color = color });
+					};
+				} else {
+					cx.icon(icon, { .w = 11, .color = color });
+				}
+			};
 		}
 	};
 }
