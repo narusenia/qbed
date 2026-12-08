@@ -322,3 +322,90 @@ fn void project_search_path_filter_and_replace_in_files_work() {
 		test::eq((String)file::load_temp(t_c3)!!, "fn void keep() { old_name(); }\n");
 	};
 }
+
+fn void opening_search_panel_in_sidebar_or_bottom_keeps_sidebar_editor_and_status_bar_layout() {
+	@pool() {
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_search_layout_guard");
+		if (path::exists(root)) (void)path::rmtree(root);
+		path::mkdir(root, recursive: true)!!;
+		defer (void)path::rmtree(root);
+		file::save(root.tappend("demo.c3")!!, "module demo;\n")!!;
+
+		// 1. Search docked as a tab inside the left sidebar (the layout that triggered the unclosed-div collapse).
+		String sidebar_search_layout = `{"split": "row", "share": 0.22,
+			"first": {"tabs": ["files", "search"], "shown": "files"},
+			"second": {"split": "column", "share": 0.76,
+				"first": {"tabs": ["editor"], "shown": "editor"},
+				"second": {"tabs": ["problems", "output"], "shown": "problems", "hidden": ["problems", "output"]}}}`;
+
+		App app;
+		defer app.free();
+		app.init(mem);
+		app.set_theme(qbed::DARK_THEME, (Duration)0);
+		foreach (name : qbed_search_test::SEARCH_TEST_FONTS) {
+			if (@ok(app.load_system_font(name))) break;
+		}
+		WorkspaceHandle ws = qbed::create_workspace(
+			&app,
+			root_dir: (String)root,
+			enable_lsp: false,
+			layout_json: sidebar_search_layout
+		);
+		app.set_root(ws);
+		app.step(1000, 640);
+
+		// Press Cmd/Ctrl+Shift+F to open the empty Search panel in the left sidebar.
+		app.press("primary+shift+f");
+		test::@check(qbed::dock_panel_showing(ws.get(&app)!!.dock.get(&app)!!, qbed::PANEL_SEARCH));
+
+		Element* empty_search = qbui::find_text(app.root_tree(), "Type a query and press Enter to search.");
+		test::@check(empty_search != null, "empty search message should render");
+		test::@check(
+			empty_search.rect.x < 100f && empty_search.rect.y < 240f,
+			"search panel should stay in left sidebar (got x=%.1f y=%.1f)",
+			empty_search.rect.x,
+			empty_search.rect.y
+		);
+		// Sidebar keeps its ~22% share (~220px in a 1000px window) rather than shrinking to ~90px.
+		test::@check(
+			empty_search.parent != null && empty_search.parent.rect.w >= 180f && empty_search.parent.rect.w <= 260f,
+			"sidebar width collapsed (got %.1f)",
+			empty_search.parent ? empty_search.parent.rect.w : 0f
+		);
+
+		// Empty editor placeholder stays in the wide right editor pane, NOT squeezed into the bottom-left sidebar.
+		Element* editor_prompt = qbui::find_text(
+			app.root_tree(),
+			"Select a file from the sidebar or create a new file."
+		);
+		test::@check(editor_prompt != null, "editor empty view should render");
+		test::@check(editor_prompt.rect.x > 220f, "editor area must stay to the right of the 22% sidebar");
+
+		// Status bar ("Wrap" / "Dark") stays at the very bottom of the 640px window, NOT moved to the top.
+		Element* status_wrap = qbui::find_text(app.root_tree(), "Wrap");
+		test::@check(status_wrap != null, "status bar should render");
+		test::@check(status_wrap.rect.y >= 600f, "status bar must stay at the bottom of the window");
+
+		// 2. Also verify empty Output panel docked in the left sidebar preserves the exact same layout invariants.
+		String sidebar_output_layout = `{"split": "row", "share": 0.22,
+			"first": {"tabs": ["files", "output"], "shown": "output"},
+			"second": {"tabs": ["editor"], "shown": "editor"}}`;
+		ws.@update(&app ; cx, w) {
+			w.clear_output(cx);
+			w.dock.@change(cx ; kit::Dock* d) {
+				d.load(sidebar_output_layout)!!;
+			};
+		};
+		app.step();
+
+		Element* empty_out = qbui::find_text(app.root_tree(), "No output yet.");
+		test::@check(empty_out != null);
+		Element* editor_after_out = qbui::find_text(
+			app.root_tree(),
+			"Select a file from the sidebar or create a new file."
+		);
+		test::@check(editor_after_out != null && editor_after_out.rect.x > 220f);
+		Element* status_after_out = qbui::find_text(app.root_tree(), "Wrap");
+		test::@check(status_after_out != null && status_after_out.rect.y >= 600f);
+	};
+}

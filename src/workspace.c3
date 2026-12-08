@@ -164,11 +164,11 @@ fn entity::Handle{Workspace} create_workspace(
 	replace_tf.look_of = &inline_field_look;
 	kit::TextField goto_tf = kit::text_field(placeholder: "Line[:Column]", width: 160);
 	goto_tf.look_of = &inline_field_look;
-	kit::TextField search_tf = kit::text_field(placeholder: "Search across workspace…", width: 220);
+	kit::TextField search_tf = kit::text_field(placeholder: "Search across workspace…", width: 140);
 	search_tf.look_of = &inline_field_look;
-	kit::TextField search_filter_tf = kit::text_field(placeholder: "Files: src/, !test/", width: 150);
+	kit::TextField search_filter_tf = kit::text_field(placeholder: "Files: src/, !test/", width: 120);
 	search_filter_tf.look_of = &inline_field_look;
-	kit::TextField search_replace_tf = kit::text_field(placeholder: "Replace in files…", width: 220);
+	kit::TextField search_replace_tf = kit::text_field(placeholder: "Replace in files…", width: 140);
 	search_replace_tf.look_of = &inline_field_look;
 	kit::TextField fs_tf = kit::text_field(placeholder: "path/to/file.c3", width: 180);
 	fs_tf.look_of = &inline_field_look;
