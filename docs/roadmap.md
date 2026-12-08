@@ -1,6 +1,6 @@
 # Roadmap
 
-qbed stays a local repository until every step below is done; then it is published at `github.com/narusenia/qbed`, takes qbui by a git dependency, and gets CI on macOS, Linux and Windows.
+qbed stayed a local repository until every step below was done; it was then published at `github.com/narusenia/qbed` (2026-12-08), taking qbui v0.8.0 by a git dependency, with CI on macOS, Linux and Windows.
 
 | Step | Status | Content | Done when |
 |---|---|---|---|
