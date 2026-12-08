@@ -418,7 +418,7 @@ fn WorkspaceMsg run_task_worker(TaskJob job) @private {
 		.title = job.title.copy(&libc_alloc),
 		.reload_path = job.reload_path.len ? job.reload_path.copy(&libc_alloc) : (String) { },
 	};
-	@pool_init(&libc_alloc, 64 * 1024) {
+	@pool() {
 		int code = 0;
 		String? out = run_process_capture(&libc_alloc, job.argv.array_view(), &code);
 		if (catch out) {
@@ -443,7 +443,7 @@ fn WorkspaceMsg git_status_task(GitStatusJob job) @private {
 		.active_path = job.active_path.len ? job.active_path.copy(&libc_alloc) : (String) { },
 	};
 	res.marks.init(&libc_alloc);
-	@pool_init(&libc_alloc, 64 * 1024) {
+	@pool() {
 		int code = 0;
 		String[5] branch_cmd = { "git", "-C", job.root_dir, "rev-parse", "--abbrev-ref" };
 		String[6] full_branch = { branch_cmd[0], branch_cmd[1], branch_cmd[2], branch_cmd[3], branch_cmd[4], "HEAD" };

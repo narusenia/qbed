@@ -613,6 +613,16 @@ fn void apply_lsp_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 			@pool() {
 				self.append_output(string::tformat("ccu-lsp request %d error: %s", ev.request_id, ev.error_message));
 			};
+		case REFERENCES:
+		case RENAME:
+		case CODE_ACTION:
+		case SIGNATURE_HELP:
+		case STDERR:
+			if (ev.line.len) {
+				@pool() {
+					self.append_output(string::tformat("[ccu-lsp] %s", ev.line));
+				};
+			}
 	}
 }
 

@@ -573,8 +573,7 @@ fn WorkspaceMsg project_search_task(ProjectSearchJob job) @private {
 	ProjectSearchResult* res = alloc::new(&libc_alloc, ProjectSearchResult);
 	*res = { .gen = job.gen };
 	res.matches.init(&libc_alloc);
-	// shortcut: qbui gap Handle.spawn workers lack a temp allocator, remove when qbui has it
-	@pool_init(&libc_alloc, 64 * 1024) {
+	@pool() {
 		search_workspace_files(
 			&libc_alloc,
 			job.root_dir,
