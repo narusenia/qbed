@@ -1,4 +1,4 @@
-// Inline Find in File and Go to Line bars, match scanning, and in-editor match highlighting.
+// Inline Find & Replace and Go to Line bars, cached match scanning, and in-editor match highlighting.
 module qbed;
 import qbui, qbui::entity, qbui::kit, qbui::kit::headless, rope, std::collections::list, std::math;
 
@@ -18,10 +18,30 @@ struct FindSummary {
 	bool capped;
 }
 
+<* Cached `FindSummary` keyed by active tab revision, selection and query so idle renders avoid full-text copies. *>
+struct FindSummaryCache {
+	bool valid;
+	ulong tab_id;
+	ulong revision;
+	sz sel_start;
+	sz sel_end;
+	bool case_sensitive;
+	bool whole_word;
+	String query; // heap-owned copy of the last counted query
+	FindSummary summary;
+}
+
+<* Free heap memory owned by `self`. *>
+fn void FindSummaryCache.free(&self) {
+	if (self.query.ptr) self.query.free(mem);
+	*self = { };
+}
+
 <* Shared search query state read by `workspace_editor_highlight` to highlight matches on visible lines. *>
 struct FindState {
 	bool active;
 	bool case_sensitive;
+	bool whole_word;
 	String query; // heap-owned search term
 }
 
@@ -35,26 +55,33 @@ fn void FindState.free(&self) {
  Find the next (`forward == true`) or previous (`forward == false`) occurrence of `needle` in `haystack` starting from
  byte offset `from`, wrapping around the ends. Returns NOT_FOUND when `needle` is empty or does not occur.
 *>
-fn FindMatch? find_match(String haystack, String needle, sz from, bool case_sensitive, bool forward) {
+fn FindMatch? find_match(
+	String haystack,
+	String needle,
+	sz from,
+	bool case_sensitive,
+	bool forward,
+	bool whole_word = false
+) {
 	if (!needle.len || haystack.len < needle.len) return NOT_FOUND~;
 	sz limit = haystack.len - needle.len;
 	sz start = math::clamp(from, (sz)0, haystack.len);
 	if (forward) {
 		for (sz i = start; i <= limit; i++) {
-			if (match_at(haystack, needle, i, case_sensitive)) return { i, i + needle.len };
+			if (match_at(haystack, needle, i, case_sensitive, whole_word)) return { i, i + needle.len };
 		}
 		sz wrap_end = math::min(start, limit + 1);
 		for (sz i = 0; i < wrap_end; i++) {
-			if (match_at(haystack, needle, i, case_sensitive)) return { i, i + needle.len };
+			if (match_at(haystack, needle, i, case_sensitive, whole_word)) return { i, i + needle.len };
 		}
 		return NOT_FOUND~;
 	}
 	sz back_start = start > 0 ? math::min(start - 1, limit) : limit;
 	for (sz i = back_start; i >= 0; i--) {
-		if (match_at(haystack, needle, i, case_sensitive)) return { i, i + needle.len };
+		if (match_at(haystack, needle, i, case_sensitive, whole_word)) return { i, i + needle.len };
 	}
 	for (sz i = limit; i > back_start; i--) {
-		if (match_at(haystack, needle, i, case_sensitive)) return { i, i + needle.len };
+		if (match_at(haystack, needle, i, case_sensitive, whole_word)) return { i, i + needle.len };
 	}
 	return NOT_FOUND~;
 }
@@ -62,13 +89,20 @@ fn FindMatch? find_match(String haystack, String needle, sz from, bool case_sens
 <*
  Count matches of `needle` in `haystack` (up to `FIND_COUNT_CAP`) and locate which match covers `[sel_start, sel_end)`.
 *>
-fn FindSummary summarize_find_matches(String haystack, String needle, sz sel_start, sz sel_end, bool case_sensitive) {
+fn FindSummary summarize_find_matches(
+	String haystack,
+	String needle,
+	sz sel_start,
+	sz sel_end,
+	bool case_sensitive,
+	bool whole_word = false
+) {
 	FindSummary summary;
 	if (!needle.len || haystack.len < needle.len) return summary;
 	sz limit = haystack.len - needle.len;
 	sz i = 0;
 	while (i <= limit) {
-		if (match_at(haystack, needle, i, case_sensitive)) {
+		if (match_at(haystack, needle, i, case_sensitive, whole_word)) {
 			if (summary.total >= FIND_COUNT_CAP) {
 				summary.capped = true;
 				break;
@@ -81,6 +115,45 @@ fn FindSummary summarize_find_matches(String haystack, String needle, sz sel_sta
 		}
 	}
 	return summary;
+}
+
+<*
+ Replace every non-overlapping match of `query` in `text` with `replacement`, returning the result allocated in
+ `allocator` and writing the number of replacements into `count_out` when non-null.
+*>
+fn String replace_all_matches(
+	Allocator allocator,
+	String text,
+	String query,
+	String replacement,
+	bool case_sensitive,
+	bool whole_word = false,
+	sz* count_out = null
+) {
+	if (count_out) *count_out = 0;
+	if (!query.len || text.len < query.len) return text.copy(allocator);
+	DString out;
+	out.init(allocator, text.len);
+	sz limit = text.len - query.len;
+	sz i = 0;
+	sz last = 0;
+	sz count = 0;
+	while (i <= limit) {
+		if (match_at(text, query, i, case_sensitive, whole_word)) {
+			if (i > last) out.append(text[last:i - last]);
+			out.append(replacement);
+			count++;
+			i += query.len;
+			last = i;
+		} else {
+			i++;
+		}
+	}
+	if (last < text.len) out.append(text[last..]);
+	if (count_out) *count_out = count;
+	String copy = out.str_view().copy(allocator);
+	out.free();
+	return copy;
 }
 
 <* Parse a 1-based `"line"` or `"line:column"` specification; returns false when empty or invalid. *>
@@ -115,7 +188,7 @@ fn void overlay_find_runs(FindState* find, Theme* theme, String line, List{TextR
 	sz limit = line.len - find.query.len;
 	sz i = 0;
 	while (i <= limit) {
-		if (match_at(line, find.query, i, find.case_sensitive)) {
+		if (match_at(line, find.query, i, find.case_sensitive, find.whole_word)) {
 			apply_bg_span_to_runs(runs, i, i + find.query.len, bg);
 			i += find.query.len;
 		} else {
@@ -143,14 +216,41 @@ fn void Workspace.open_find(&self, Cx* cx) {
 	cx.focus(self.find_input);
 }
 
+<* Open the inline Find & Replace bar, pre-filling any single-line selection and focusing the replace or find field. *>
+fn void Workspace.open_replace(&self, Cx* cx) {
+	if (self.pending != NONE || self.active < 0) return;
+	self.replace_open = true;
+	self.open_find(cx);
+	if (self.find_input.get(cx)!!.text().len) {
+		self.replace_input.@change(cx ; kit::TextField* tf) {
+			tf.act(cx, kit::TextAction.SELECT_ALL);
+		};
+		cx.focus(self.replace_input);
+	}
+}
+
+<* Toggle visibility of the Replace row inside the inline Find bar. *>
+fn void Workspace.toggle_replace_row(&self, Cx* cx) {
+	self.replace_open = !self.replace_open;
+	if (self.replace_open) {
+		cx.focus(self.replace_input);
+	} else {
+		cx.focus(self.find_input);
+	}
+}
+
 <* Close the inline Find or Go to Line bar and return focus to the active editor. *>
 fn void Workspace.close_inline_bar(&self, Cx* cx) {
 	if (!self.find_open && !self.goto_open) return;
 	self.find_open = false;
+	self.replace_open = false;
 	self.goto_open = false;
 	sync_find_state(self, cx);
 	restore_editor_focus(self, cx);
 }
+
+<* Return keyboard focus to the active editor if one is open. *>
+fn void Workspace.focus_active_editor(&self, Cx* cx) => restore_editor_focus(self, cx);
 
 <*
  React to changes in the Find input field: highlight matches and jump to the nearest match from the selection start.
@@ -189,11 +289,99 @@ fn void Workspace.toggle_find_case(&self, Cx* cx) {
 	cx.focus(self.find_input);
 }
 
+<* Toggle whole-word matching for Find in File and re-evaluate matches. *>
+fn void Workspace.toggle_find_whole_word(&self, Cx* cx) {
+	self.find_whole_word = !self.find_whole_word;
+	sync_find_state(self, cx);
+	step_find_match(self, cx, forward: true, stay_on_current: true);
+	cx.focus(self.find_input);
+}
+
+<*
+ Replace the currently selected match in the active editor with `self.replace_input` and advance to the next match.
+ If the selection is not currently on a match, selects the next match first without replacing.
+*>
+fn void Workspace.replace_current(&self, Cx* cx) {
+	if (self.pending != NONE || self.active < 0) return;
+	Tab* tab = self.active_tab();
+	if (!tab) return;
+	String query = self.find_input.get(cx)!!.text();
+	if (!query.len) return;
+	String replacement = self.replace_input.get(cx)!!.text();
+
+	bool replaced = false;
+	@pool() {
+		kit::Editor* ed = tab.editor.get(cx)!!;
+		String text = ed.text(tmem);
+		kit::Selection s = ed.selection();
+		sz low = math::min(s.anchor, s.caret);
+		sz high = math::max(s.anchor, s.caret);
+		if (high - low == query.len && match_at(text, query, low, self.find_case_sensitive, self.find_whole_word)) {
+			tab.editor.@change(cx ; kit::Editor* e) {
+				e.edit(replacement);
+			};
+			replaced = true;
+		}
+	};
+	if (replaced) {
+		self.find_cache.valid = false;
+		lsp_on_editor_changed(self, cx, tab);
+		step_find_match(self, cx, forward: true, stay_on_current: true);
+	} else {
+		step_find_match(self, cx, forward: true, stay_on_current: true);
+	}
+}
+
+<* Replace all occurrences of the current Find query in the active editor as a single undoable step. *>
+fn void Workspace.replace_all(&self, Cx* cx) {
+	if (self.pending != NONE || self.active < 0) return;
+	Tab* tab = self.active_tab();
+	if (!tab) return;
+	String query = self.find_input.get(cx)!!.text();
+	if (!query.len) return;
+	String replacement = self.replace_input.get(cx)!!.text();
+
+	sz count = 0;
+	@pool() {
+		kit::Editor* ed = tab.editor.get(cx)!!;
+		String text = ed.text(tmem);
+		String updated = replace_all_matches(
+			tmem,
+			text,
+			query,
+			replacement,
+			self.find_case_sensitive,
+			self.find_whole_word,
+			&count
+		);
+		if (!count) {
+			self.set_status("No matches to replace");
+			return;
+		}
+		tab.editor.@change(cx ; kit::Editor* e) {
+			sz old_caret = e.caret();
+			e.begin_edit();
+			e.selections.clear();
+			e.selections.push({ 0, e.buffer.text.len() });
+			e.primary = 0;
+			e.insert(updated);
+			sz clamped = math::min(old_caret, e.buffer.text.len());
+			e.select(clamped, clamped);
+		};
+	};
+	self.find_cache.valid = false;
+	lsp_on_editor_changed(self, cx, tab);
+	@pool() {
+		self.set_status(string::tformat("Replaced %d %s", count, count == 1 ? "occurrence" : "occurrences"));
+	};
+}
+
 <* Open the inline Go to Line bar, pre-filled with the active caret's current line number. *>
 fn void Workspace.open_go_to_line(&self, Cx* cx) {
 	if (self.pending != NONE || self.active < 0) return;
 	if (self.palette_open(cx)) close_palette(self, cx);
 	self.find_open = false;
+	self.replace_open = false;
 	self.goto_open = true;
 	sync_find_state(self, cx);
 
@@ -244,84 +432,138 @@ fn void render_inline_editor_bar(Workspace* self, Cx* cx, Theme* t, Tab* active)
 	cx.box({ .h = 1, .bg = t.border });
 }
 
+fn FindSummary cached_find_summary(Workspace* self, Tab* active, kit::Editor* ed, String query) @private {
+	if (!query.len) return { };
+	kit::Selection s = ed.selection();
+	sz sel_start = math::min(s.anchor, s.caret);
+	sz sel_end = math::max(s.anchor, s.caret);
+	FindSummaryCache* c = &self.find_cache;
+	if (c.valid && c.tab_id == active.id && c.revision == ed.revision && c.sel_start == sel_start
+		&& c.sel_end == sel_end
+		&& c.case_sensitive == self.find_case_sensitive
+		&& c.whole_word == self.find_whole_word
+		&& c.query == query) {
+		return c.summary;
+	}
+	FindSummary summary = summarize_find_matches(
+		ed.text(tmem),
+		query,
+		sel_start,
+		sel_end,
+		self.find_case_sensitive,
+		self.find_whole_word
+	);
+	c.valid = true;
+	c.tab_id = active.id;
+	c.revision = ed.revision;
+	c.sel_start = sel_start;
+	c.sel_end = sel_end;
+	c.case_sensitive = self.find_case_sensitive;
+	c.whole_word = self.find_whole_word;
+	replace_string(&c.query, query);
+	c.summary = summary;
+	return summary;
+}
+
 fn void render_find_bar(Workspace* self, Cx* cx, Theme* t, Tab* active) @private {
 	kit::Editor* ed = active.editor.get(cx)!!;
 	String query = self.find_input.get(cx)!!.text();
-	FindSummary summary;
-	if (query.len) {
-		kit::Selection s = ed.selection();
-		sz sel_start = math::min(s.anchor, s.caret);
-		sz sel_end = math::max(s.anchor, s.caret);
-		summary = summarize_find_matches(ed.text(tmem), query, sel_start, sel_end, self.find_case_sensitive);
-	}
+	FindSummary summary = cached_find_summary(self, active, ed, query);
 
-	Style bar = {
-		.flex = ROW,
-		.align = CENTER,
-		.gap = t.space * 1.5f,
-		.px = t.space * 2,
-		.py = t.space,
-		.bg = t.surface,
-	};
-	cx.@div(
-		bar,
-		cx.on_key("escape", &Workspace.close_inline_bar),
-		cx.on_key("enter", &Workspace.find_next),
-		cx.on_key("shift+enter", &Workspace.find_prev)
-	) {
-		cx.icon(Lucide.SEARCH, { .w = 13, .color = t.muted });
-		cx.view(self.find_input);
-		if (query.len) {
-			String counter;
-			if (!summary.total) {
-				counter = "No matches";
-			} else if (summary.capped) {
-				counter = summary.current > 0 ? string::tformat("%d / %d+", summary.current, FIND_COUNT_CAP)
-					: string::tformat("%d+", FIND_COUNT_CAP);
-			} else if (summary.current > 0) {
-				counter = string::tformat("%d / %d", summary.current, summary.total);
-			} else {
-				counter = string::tformat("%d found", summary.total);
-			}
-			cx.text(
-				counter,
-				{ .color = summary.total ? t.muted : t.danger, .font_size = t.font_size.sm, .nowrap = true }
-			);
-		}
-		Style case_btn = {
-			.px = t.space * 1.5f,
-			.h = 22,
+	cx.@div({ .flex = COLUMN, .bg = t.surface }) {
+		Style row = {
+			.flex = ROW,
 			.align = CENTER,
-			.justify = CENTER,
-			.rounded = t.radius.sm,
-			.bg = self.find_case_sensitive ? t.selection : { },
-			.border = 1,
-			.border_color = self.find_case_sensitive ? t.primary : t.border,
-			.hover = { .bg = self.find_case_sensitive ? t.selection : t.hover },
-			.cursor = POINTER,
+			.gap = t.space * 1.5f,
+			.px = t.space * 2,
+			.py = t.space,
 		};
-		kit::@tooltip(cx, "Match Case") {
-			headless::@button(cx, case_btn, cx.on_click(&Workspace.toggle_find_case)) {
+		cx.@div(
+			row,
+			cx.on_key("escape", &Workspace.close_inline_bar),
+			cx.on_key("enter", &Workspace.find_next),
+			cx.on_key("shift+enter", &Workspace.find_prev)
+		) {
+			render_inline_icon_btn(
+				cx,
+				t,
+				qbui::icon(self.replace_open ? Lucide.CHEVRON_DOWN : Lucide.CHEVRON_RIGHT),
+				"Toggle Replace",
+				cx.on_click(&Workspace.toggle_replace_row)
+			);
+			cx.icon(Lucide.SEARCH, { .w = 13, .color = t.muted });
+			cx.view(self.find_input);
+			if (query.len) {
+				String counter;
+				if (!summary.total) {
+					counter = "No matches";
+				} else if (summary.capped) {
+					counter = summary.current > 0 ? string::tformat("%d / %d+", summary.current, FIND_COUNT_CAP)
+						: string::tformat("%d+", FIND_COUNT_CAP);
+				} else if (summary.current > 0) {
+					counter = string::tformat("%d / %d", summary.current, summary.total);
+				} else {
+					counter = string::tformat("%d found", summary.total);
+				}
 				cx.text(
-					"Aa",
-					{
-						.color = self.find_case_sensitive ? t.text : t.muted,
-						.font_size = t.font_size.sm,
-						.nowrap = true,
-					}
+					counter,
+					{ .color = summary.total ? t.muted : t.danger, .font_size = t.font_size.sm, .nowrap = true }
 				);
-			};
+			}
+			render_search_flag_btn(
+				cx,
+				t,
+				"Aa",
+				"Match Case",
+				self.find_case_sensitive,
+				cx.on_click(&Workspace.toggle_find_case)
+			);
+			render_search_flag_btn(
+				cx,
+				t,
+				"Ab",
+				"Match Whole Word",
+				self.find_whole_word,
+				cx.on_click(&Workspace.toggle_find_whole_word)
+			);
+			render_inline_icon_btn(
+				cx,
+				t,
+				qbui::icon(Lucide.CHEVRON_UP),
+				"Previous Match",
+				cx.on_click(&Workspace.find_prev)
+			);
+			render_inline_icon_btn(
+				cx,
+				t,
+				qbui::icon(Lucide.CHEVRON_DOWN),
+				"Next Match",
+				cx.on_click(&Workspace.find_next)
+			);
+			cx.box({ .grow = 1 });
+			render_inline_icon_btn(cx, t, qbui::icon(Lucide.X), "Close", cx.on_click(&Workspace.close_inline_bar));
 		};
-		render_inline_icon_btn(
-			cx,
-			t,
-			qbui::icon(Lucide.CHEVRON_UP),
-			"Previous Match",
-			cx.on_click(&Workspace.find_prev)
-		);
-		render_inline_icon_btn(cx, t, qbui::icon(Lucide.CHEVRON_DOWN), "Next Match", cx.on_click(&Workspace.find_next));
-		cx.box({ .grow = 1 });
-		render_inline_icon_btn(cx, t, qbui::icon(Lucide.X), "Close", cx.on_click(&Workspace.close_inline_bar));
+		if (self.replace_open) {
+			Style rep_row = {
+				.flex = ROW,
+				.align = CENTER,
+				.gap = t.space * 1.5f,
+				.px = t.space * 2,
+				.pb = t.space,
+			};
+			cx.@div(
+				rep_row,
+				cx.on_key("escape", &Workspace.close_inline_bar),
+				cx.on_key("enter", &Workspace.replace_current)
+			) {
+				cx.box({ .w = 22 });
+				cx.box({ .w = 13 });
+				cx.view(self.replace_input);
+				kit::button(cx, "Replace", cx.on_click(&Workspace.replace_current), GHOST);
+				kit::button(cx, "Replace All", cx.on_click(&Workspace.replace_all), GHOST);
+				cx.box({ .grow = 1 });
+			};
+		}
 	};
 }
 
@@ -367,7 +609,9 @@ fn void sync_find_state(Workspace* self, Cx* cx) @private {
 	String query = self.find_input.get(cx)!!.text();
 	self.find_state.active = self.find_open && query.len > 0;
 	self.find_state.case_sensitive = self.find_case_sensitive;
+	self.find_state.whole_word = self.find_whole_word;
 	replace_string(&self.find_state.query, query);
+	self.find_cache.valid = false;
 	foreach (&tab : self.tabs) tab.editor.notify(cx);
 }
 
@@ -383,7 +627,7 @@ fn void step_find_match(Workspace* self, Cx* cx, bool forward, bool stay_on_curr
 		sz low = math::min(s.anchor, s.caret);
 		sz high = math::max(s.anchor, s.caret);
 		sz from = forward ? (stay_on_current ? low : high) : low;
-		FindMatch? m = find_match(text, query, from, self.find_case_sensitive, forward);
+		FindMatch? m = find_match(text, query, from, self.find_case_sensitive, forward, self.find_whole_word);
 		if (catch m) return;
 		tab.editor.@change(cx ; kit::Editor* e) {
 			e.select(m.start, m.end);
@@ -402,7 +646,13 @@ fn String single_line_selection(kit::Editor* ed) @private {
 	return sel;
 }
 
-fn bool match_at(String haystack, String needle, sz at, bool case_sensitive) @private {
+fn bool is_word_char(char c) @private => c >= 0x80 || c.is_alnum() || c == '_';
+
+fn bool match_at(String haystack, String needle, sz at, bool case_sensitive, bool whole_word = false) @private {
+	if (whole_word) {
+		if (at > 0 && is_word_char(haystack[at - 1])) return false;
+		if (at + needle.len < haystack.len && is_word_char(haystack[at + needle.len])) return false;
+	}
 	if (case_sensitive) return haystack[at:needle.len] == needle;
 	for (sz j = 0; j < needle.len; j++) {
 		if (haystack[at + j].to_lower() != needle[j].to_lower()) return false;
@@ -421,6 +671,7 @@ fn sz utf8_column_offset(rope::Rope* r, sz line_start, sz line_end, sz col_zero_
 	return offset;
 }
 
+// shortcut: qbui gap TextRun has no overlay/merge helper, remove when qbui has it
 fn void apply_bg_span_to_runs(List{TextRun}* runs, sz start, sz end, Color bg) @private {
 	List{TextRun} merged;
 	merged.tinit(runs.len() + 4);

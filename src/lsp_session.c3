@@ -19,13 +19,15 @@ const sz MAX_HOVER_LINE_CHARS = 84;
 enum WorkspaceMsgKind {
 	LSP_FRAME, // one Content-Length framed payload (or empty on EOF) read by Handle.spawn
 	SYNC_LSP_DOCS, // debounced didChange flush for dirty C3 tabs
+	PROJECT_SEARCH_DONE, // completed workspace-wide text search result
 }
 
-<* Message delivered to `Workspace.update` by LSP read tasks and debounce timers. *>
+<* Message delivered to `Workspace.update` by background tasks and debounce timers. *>
 struct WorkspaceMsg {
 	WorkspaceMsgKind kind;
 	ulong session; // matches `LspState.session` for LSP_FRAME
 	String raw_frame; // LibcAllocator-owned raw JSON payload (empty on EOF)
+	ProjectSearchResult* search_result; // LibcAllocator-owned payload for PROJECT_SEARCH_DONE
 }
 
 <* Input passed to the `Handle.spawn` worker that reads one framed LSP message from stdout. *>
@@ -187,6 +189,8 @@ fn void Workspace.update(&self, Cx* cx, WorkspaceMsg msg) {
 			self.lsp.sync_timer = (TimerId)0;
 			lsp_flush_dirty_tabs(self, cx);
 			cx.skip_render();
+		case PROJECT_SEARCH_DONE:
+			apply_project_search_result(self, msg.search_result);
 	}
 }
 
@@ -969,6 +973,7 @@ fn void overlay_diagnostic_runs(
 	}
 }
 
+// shortcut: qbui gap TextRun has no overlay/merge helper, remove when qbui has it
 fn void apply_span_to_runs(List{TextRun}* runs, sz start, sz end, Color underline_color) @private {
 	List{TextRun} merged;
 	merged.tinit(runs.len() + 4);

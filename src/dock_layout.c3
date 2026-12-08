@@ -14,18 +14,21 @@ const String PANEL_PROBLEMS = "problems";
 <* Panel id for the workspace activity log in the dock. *>
 const String PANEL_OUTPUT = "output";
 
+<* Panel id for the workspace-wide text search panel in the dock. *>
+const String PANEL_SEARCH = "search";
+
 <* Default share of the dock width given to the left Files panel. *>
 const float DEFAULT_FILES_SHARE = 0.22f;
 
 <* Default share of the right column height given to the Editor panel above the bottom panels. *>
 const float DEFAULT_EDITOR_SHARE = 0.76f;
 
-<* Default dock layout: Files on the left, center Editor above hidden Problems and Output panels. *>
+<* Default dock layout: Files on the left, center Editor above hidden Problems, Output and Search panels. *>
 const String DEFAULT_LAYOUT = `{"split": "row", "share": 0.22,
 	"first": {"tabs": ["files"], "shown": "files"},
 	"second": {"split": "column", "share": 0.76,
 		"first": {"tabs": ["editor"], "shown": "editor"},
-		"second": {"tabs": ["problems", "output"], "shown": "problems", "hidden": ["problems", "output"]}}}`;
+		"second": {"tabs": ["problems", "output", "search"], "shown": "problems", "hidden": ["problems", "output", "search"]}}}`;
 
 <* Path to qbed's saved dock layout file inside the user's config folder, allocated in `allocator`. *>
 fn String? layout_file_path(Allocator allocator) => settings_file_path(allocator, "layout.json");
@@ -87,6 +90,7 @@ fn kit::Dock make_dock_base() {
 	dock.add(PANEL_FILES, "Files", qbui::icon(Lucide.FOLDER));
 	dock.add(PANEL_PROBLEMS, "Problems", qbui::icon(Lucide.TRIANGLE_ALERT));
 	dock.add(PANEL_OUTPUT, "Output", qbui::icon(Lucide.TERMINAL));
+	dock.add(PANEL_SEARCH, "Search", qbui::icon(Lucide.SEARCH));
 	return dock;
 }
 

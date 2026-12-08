@@ -23,7 +23,32 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 
 ## Open
 
-None currently.
+### TextRun has no overlay/merge helper for layering highlights
+
+- Step: 8
+- Tried: Layering tree-sitter syntax colors, Find match backgrounds, whitespace tints, and LSP wavy diagnostic underlines onto a line's `List{TextRun}` for `cx.styled_text`.
+- Got: `qbui_core` requires `TextRun[]` to be sorted and non-overlapping, with no helper to overlay a span onto existing runs while merging independent attributes (`color`, `background`, `underline`, `wavy`, `underline_color`).
+- Expected: A `qbui::overlay_run(List{TextRun}* runs, TextRun overlay)` helper that splits intersecting runs and merges non-zero style attributes while keeping the list sorted and disjoint.
+- Smallest code: `src/find_bar.c3` (`apply_bg_span_to_runs`) and `src/lsp_session.c3` (`apply_span_to_runs`).
+- Workaround in qbed: `shortcut:` comments in `src/find_bar.c3` and `src/lsp_session.c3`.
+
+### Native macOS Edit menu chords bypass focused TextFields in modals and inline bars
+
+- Step: 8
+- Tried: Adding Replace (`replace_input`) and Project Search (`search.input`) `kit::TextField`s alongside `find_input`, `goto_input`, and `palette.input` so `Cmd+A/C/V/X/Z` work naturally in every text field on macOS.
+- Got: On macOS (`MenuSupport.NATIVE_KEYS`), `NSMenu` intercepts Edit menu chords before the focused `TextField` sees them, forcing `Workspace.edit` to enumerate every `TextField` handle by hand.
+- Expected: A `kit::act_on_focused(cx, action)` helper (or automatic Edit-action routing to whichever `TextField`/`Editor` currently holds focus).
+- Smallest code: `src/workspace.c3` (`Workspace.edit`).
+- Workaround in qbed: manual focus checks in `Workspace.edit` (`src/workspace.c3`).
+
+### Handle.spawn / Cx.spawn worker threads have no temp allocator initialized
+
+- Step: 8
+- Tried: Running workspace-wide file search (`project_search_task`) via `cx.spawn(&project_search_task, job)` using `@pool()` / `tmem` helpers (`path::tnew`, `file::load_temp`, `string::tformat`).
+- Got: Runtime panic on the worker thread inside `qbui_core` `src/task.c3:223`: `Use '@pool_init()' to enable the temp allocator on a new thread. A temp allocator is only implicitly created on the main thread.`
+- Expected: `qbui::task::run` wraps the task invocation in `@pool_init() { ... };` so background tasks spawned via `Handle.spawn` / `Cx.spawn` can freely use `@pool()` and `tmem` stdlib helpers without every task boilerplate-initializing one.
+- Smallest code: `qbui_core` `src/task.c3:223` and `src/search_panel.c3` (`project_search_task`).
+- Workaround in qbed: `shortcut:` `@pool_init()` wrapper inside `project_search_task` in `src/search_panel.c3`.
 
 ## Fixed
 

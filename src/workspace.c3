@@ -75,10 +75,15 @@ struct Workspace {
 	entity::Handle{kit::CommandPalette} palette;
 	entity::Handle{kit::Toaster} toaster;
 	entity::Handle{kit::TextField} find_input;
+	entity::Handle{kit::TextField} replace_input;
 	entity::Handle{kit::TextField} goto_input;
 	bool find_open;
+	bool replace_open;
 	bool find_case_sensitive;
+	bool find_whole_word;
+	FindSummaryCache find_cache;
 	bool goto_open;
+	ProjectSearchState search;
 	bool settings_open;
 	usz settings_tab;
 	Scroll settings_scroll;
@@ -127,8 +132,12 @@ fn entity::Handle{Workspace} create_workspace(
 
 	kit::TextField find_tf = kit::text_field(placeholder: "Find in file…", width: 220);
 	find_tf.look_of = &inline_field_look;
+	kit::TextField replace_tf = kit::text_field(placeholder: "Replace…", width: 220);
+	replace_tf.look_of = &inline_field_look;
 	kit::TextField goto_tf = kit::text_field(placeholder: "Line[:Column]", width: 160);
 	goto_tf.look_of = &inline_field_look;
+	kit::TextField search_tf = kit::text_field(placeholder: "Search across workspace…", width: 260);
+	search_tf.look_of = &inline_field_look;
 
 	kit::MenuBar menu = kit::menu_bar();
 	menu.look_of = &workspace_menu_look;
@@ -144,13 +153,16 @@ fn entity::Handle{Workspace} create_workspace(
 		.palette = entity::create(app, pal),
 		.toaster = entity::create(app, kit::toaster()),
 		.find_input = entity::create(app, find_tf),
+		.replace_input = entity::create(app, replace_tf),
 		.goto_input = entity::create(app, goto_tf),
+		.search = { .input = entity::create(app, search_tf) },
 		.watch_settings = watch_settings,
 		.follows_system_theme = true,
 	};
 	ws.tabs.init(mem);
 	ws.palette_commands.init(mem);
 	ws.palette_files.init(mem);
+	ws.search.matches.init(mem);
 	ws.output.init(mem);
 	ws.lsp.init(enable_lsp);
 	ws.settings = alloc::new(mem, Settings);
@@ -216,6 +228,8 @@ fn void Workspace.free(&self) {
 		self.find_state.free();
 		alloc::free(mem, self.find_state);
 	}
+	self.find_cache.free();
+	self.search.free();
 	self.palette_commands.free();
 	free_workspace_files(&self.palette_files);
 	self.palette_files.free();
@@ -639,6 +653,14 @@ fn void Workspace.edit(&self, Cx* cx, kit::TextAction action) {
 		forward_edit_to_text_field(self.find_input, cx, action);
 		return;
 	}
+	if (self.find_open && self.replace_open && cx.focused(self.replace_input)) {
+		forward_edit_to_text_field(self.replace_input, cx, action);
+		return;
+	}
+	if (cx.focused(self.search.input)) {
+		forward_edit_to_text_field(self.search.input, cx, action);
+		return;
+	}
 	if (self.goto_open && cx.focused(self.goto_input)) {
 		forward_edit_to_text_field(self.goto_input, cx, action);
 		return;
@@ -835,8 +857,10 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case PASTE: self.edit(cx, kit::TextAction.PASTE);
 		case SELECT_ALL: self.edit(cx, kit::TextAction.SELECT_ALL);
 		case FIND: self.open_find(cx);
+		case REPLACE: self.open_replace(cx);
 		case FIND_NEXT: self.find_next(cx);
 		case FIND_PREV: self.find_prev(cx);
+		case PROJECT_SEARCH: self.open_project_search(cx);
 		case GO_TO_LINE: self.open_go_to_line(cx);
 		case TRIGGER_COMPLETION: self.trigger_completion(cx);
 		case GO_TO_DEFINITION: self.go_to_definition(cx);
@@ -846,6 +870,7 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case NEXT_TAB: self.cycle_tab(cx, 1);
 		case PREV_TAB: self.cycle_tab(cx, -1);
 		case TOGGLE_SIDEBAR: self.toggle_sidebar(cx);
+		case TOGGLE_SEARCH: self.toggle_search(cx);
 		case TOGGLE_PROBLEMS: self.toggle_problems(cx);
 		case TOGGLE_OUTPUT: self.toggle_output(cx);
 		case RESET_LAYOUT: self.reset_layout(cx);
@@ -1212,6 +1237,7 @@ fn void Workspace.render(&self, Cx* cx) {
 				case PANEL_EDITOR: render_empty_editor(self, cx, t);
 				case PANEL_PROBLEMS: render_problems_panel(self, cx, t);
 				case PANEL_OUTPUT: render_output_panel(self, cx, t);
+				case PANEL_SEARCH: render_search_panel(self, cx, t);
 				default: render_document_pane(self, cx, t, dock, id, active);
 			}
 		};
@@ -1667,6 +1693,7 @@ fn MenuItem[] build_menu_group(
 ) @private {
 	bool confirm_modal = self.pending != NONE;
 	int files_panel = dock.find(PANEL_FILES);
+	int search_panel = dock.find(PANEL_SEARCH);
 	int problems_panel = dock.find(PANEL_PROBLEMS);
 	int output_panel = dock.find(PANEL_OUTPUT);
 	List{MenuItem} out;
@@ -1687,6 +1714,9 @@ fn MenuItem[] build_menu_group(
 			case TOGGLE_SIDEBAR:
 				checked = files_panel >= 0 && dock.showing(files_panel);
 				if (files_panel >= 0) on = cx.handler(self.dock, &kit::Dock.toggle, files_panel);
+			case TOGGLE_SEARCH:
+				checked = search_panel >= 0 && dock.showing(search_panel);
+				if (search_panel >= 0) on = cx.handler(self.dock, &kit::Dock.toggle, search_panel);
 			case TOGGLE_PROBLEMS:
 				checked = problems_panel >= 0 && dock.showing(problems_panel);
 				if (problems_panel >= 0) on = cx.handler(self.dock, &kit::Dock.toggle, problems_panel);
@@ -1900,6 +1930,7 @@ fn void render_status_bar(
 		.cursor = POINTER,
 	};
 	int files_panel = dock.find(PANEL_FILES);
+	int search_panel = dock.find(PANEL_SEARCH);
 	int problems_panel = dock.find(PANEL_PROBLEMS);
 	int output_panel = dock.find(PANEL_OUTPUT);
 
@@ -2020,6 +2051,15 @@ fn void render_status_bar(
 			};
 			cx.box({ .w = 1, .h = 14, .bg = t.border });
 			cx.@div({ .flex = ROW, .align = CENTER, .gap = t.space / 2 }) {
+				render_status_panel_toggle(
+					cx,
+					t,
+					self.dock,
+					search_panel,
+					search_panel >= 0 && dock.showing(search_panel),
+					qbui::icon(Lucide.SEARCH),
+					"Toggle Search"
+				);
 				render_status_panel_toggle(
 					cx,
 					t,

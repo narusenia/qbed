@@ -22,8 +22,10 @@ enum CommandId : (String key_name) {
 	PASTE { "paste" },
 	SELECT_ALL { "select_all" },
 	FIND { "find" },
+	REPLACE { "replace" },
 	FIND_NEXT { "find_next" },
 	FIND_PREV { "find_prev" },
+	PROJECT_SEARCH { "project_search" },
 	GO_TO_LINE { "go_to_line" },
 	TRIGGER_COMPLETION { "trigger_completion" },
 	GO_TO_DEFINITION { "go_to_definition" },
@@ -33,6 +35,7 @@ enum CommandId : (String key_name) {
 	NEXT_TAB { "next_tab" },
 	PREV_TAB { "prev_tab" },
 	TOGGLE_SIDEBAR { "toggle_sidebar" },
+	TOGGLE_SEARCH { "toggle_search" },
 	TOGGLE_PROBLEMS { "toggle_problems" },
 	TOGGLE_OUTPUT { "toggle_output" },
 	RESET_LAYOUT { "reset_layout" },
@@ -82,8 +85,10 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 	{ PASTE, EDIT, "Paste", "Edit: Paste", "primary+v", true, true, false },
 	{ SELECT_ALL, EDIT, "Select All", "Edit: Select All", "primary+a", true, true, false },
 	{ FIND, EDIT, "Find…", "Edit: Find…", "primary+f", true, false, true },
+	{ REPLACE, EDIT, "Replace…", "Edit: Find & Replace…", "primary+alt+f", true, false, false },
 	{ FIND_NEXT, EDIT, "Find Next", "Edit: Find Next", "primary+g", true, false, false },
 	{ FIND_PREV, EDIT, "Find Previous", "Edit: Find Previous", "primary+shift+g", true, false, false },
+	{ PROJECT_SEARCH, EDIT, "Find in Files…", "Edit: Find in Files…", "primary+shift+f", false, false, false },
 	{ GO_TO_LINE, EDIT, "Go to Line…", "Edit: Go to Line…", "ctrl+g", true, false, false },
 	{ TRIGGER_COMPLETION, EDIT, "Trigger Completion", "Code: Trigger Completion", "ctrl+space", true, false, true },
 	{ GO_TO_DEFINITION, EDIT, "Go to Definition", "Code: Go to Definition", "f12", true, false, false },
@@ -102,6 +107,7 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 	{ NEXT_TAB, VIEW, "Next Tab", "View: Next Tab", "primary+shift+]", false, false, true },
 	{ PREV_TAB, VIEW, "Previous Tab", "View: Previous Tab", "primary+shift+[", false, false, false },
 	{ TOGGLE_SIDEBAR, VIEW, "Sidebar", "View: Toggle Sidebar", "primary+b", false, false, true },
+	{ TOGGLE_SEARCH, VIEW, "Search", "View: Toggle Search", "", false, false, false },
 	{ TOGGLE_PROBLEMS, VIEW, "Problems", "View: Toggle Problems", "primary+j", false, false, false },
 	{ TOGGLE_OUTPUT, VIEW, "Output", "View: Toggle Output", "primary+shift+j", false, false, false },
 	{ RESET_LAYOUT, VIEW, "Reset Layout", "View: Reset Layout", "", false, false, false },
@@ -131,7 +137,10 @@ fn Icon command_icon(CommandId id) {
 		case CUT: return qbui::icon(Lucide.SCISSORS);
 		case COPY: return qbui::icon(Lucide.COPY);
 		case PASTE: return qbui::icon(Lucide.CLIPBOARD);
-		case FIND: return qbui::icon(Lucide.SEARCH);
+		case FIND:
+		case REPLACE:
+		case PROJECT_SEARCH:
+		case TOGGLE_SEARCH: return qbui::icon(Lucide.SEARCH);
 		case FIND_NEXT: return qbui::icon(Lucide.CHEVRON_DOWN);
 		case FIND_PREV: return qbui::icon(Lucide.CHEVRON_UP);
 		case GO_TO_LINE: return qbui::icon(Lucide.HASH);
