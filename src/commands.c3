@@ -58,6 +58,9 @@ enum CommandId : (String key_name) {
 	TRIGGER_COMPLETION { "trigger_completion" },
 	GO_TO_DEFINITION { "go_to_definition" },
 	FIND_REFERENCES { "find_references" },
+	RENAME_SYMBOL { "rename_symbol" },
+	CODE_ACTIONS { "code_actions" },
+	SIGNATURE_HELP { "signature_help" },
 	SHOW_HOVER { "show_hover" },
 	NEXT_DIAGNOSTIC { "next_diagnostic" },
 	FORMAT_DOCUMENT { "format_document" },
@@ -205,6 +208,27 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 	{ TRIGGER_COMPLETION, EDIT, "Trigger Completion", "Code: Trigger Completion", "ctrl+space", true, false, true },
 	{ GO_TO_DEFINITION, EDIT, "Go to Definition", "Code: Go to Definition", "f12", true, false, false },
 	{ FIND_REFERENCES, EDIT, "Find References", "Code: Find References", "shift+f12", true, false, false },
+	{ RENAME_SYMBOL, EDIT, "Rename Symbol…", "Code: Rename Symbol…", "f2", true, false, false },
+	{
+		CODE_ACTIONS,
+		EDIT,
+		"Quick Fix / Code Actions…",
+		"Code: Quick Fix / Code Actions…",
+		"primary+.",
+		true,
+		false,
+		false
+	},
+	{
+		SIGNATURE_HELP,
+		EDIT,
+		"Show Signature Help",
+		"Code: Show Signature Help",
+		"primary+shift+space",
+		true,
+		false,
+		false
+	},
 	{ SHOW_HOVER, EDIT, "Show Hover", "Code: Show Hover", "primary+k", true, false, false },
 	{ NEXT_DIAGNOSTIC, EDIT, "Next Diagnostic", "Code: Next Diagnostic", "f8", true, false, false },
 	{ FORMAT_DOCUMENT, EDIT, "Format Document", "Code: Format Document", "alt+shift+f", true, false, false },
@@ -282,6 +306,10 @@ fn Icon command_icon(CommandId id) {
 		case NAVIGATE_FORWARD: return qbui::icon(Lucide.ARROW_RIGHT);
 		case TRIGGER_COMPLETION: return qbui::icon(Lucide.LIST);
 		case GO_TO_DEFINITION: return qbui::icon(Lucide.EXTERNAL_LINK);
+		case FIND_REFERENCES: return qbui::icon(Lucide.SEARCH);
+		case RENAME_SYMBOL: return qbui::icon(Lucide.PENCIL);
+		case CODE_ACTIONS: return qbui::icon(Lucide.CIRCLE_CHECK);
+		case SIGNATURE_HELP: return qbui::icon(Lucide.SQUARE_FUNCTION);
 		case SHOW_HOVER: return qbui::icon(Lucide.INFO);
 		case NEXT_DIAGNOSTIC: return qbui::icon(Lucide.TRIANGLE_ALERT);
 		case FORMAT_DOCUMENT: return qbui::icon(Lucide.FILE_CODE);

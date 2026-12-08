@@ -58,6 +58,15 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
   ```
 - Workaround in qbed: `shortcut:` comments in `src/search_panel.c3` (`render_search_panel`) and `src/git_tasks.c3` (`render_virtualized_output_panel`) replacing early `return` inside `cx.@div` with `if / else`.
 
+### kit::Editor consumes Escape (SINGLE_CARET) even with a single collapsed caret and no popup
+
+- Step: 14
+- Tried: Dismissing an inline Signature Help bar (or Find / Go to Line bar) by pressing `Escape` while the `kit::Editor` holds keyboard focus.
+- Got: `kit::Editor` (`qbui_kit` `src/editor.c3:192, 269-279, 362`) binds `"escape"` to `TextAction.SINGLE_CARET`, and `Editor.press_key` never calls `cx.propagate()` when `SINGLE_CARET` is a no-op (single collapsed caret, no hover or completion popup). As a result, parent overlays (Find bar, Signature Help) never receive `Escape`.
+- Expected: `Editor.press_key` should call `cx.propagate()` on `SINGLE_CARET` when there is already a single collapsed caret and no hover/completion popup to dismiss (the way `CommandPalette` / editors propagate unhandled keys).
+- Smallest code: `qbui_kit` `src/editor.c3:192, 269-279, 362`, `src/settings.c3` (`Settings.apply_to_editor`), and `src/workspace.c3` (`Workspace.editor_pane_key`).
+- Workaround in qbed: `shortcut:` in `src/settings.c3` unbinds `escape` from `SINGLE_CARET` on `ed.keymap`, and `Workspace.editor_pane_key` runs `SINGLE_CARET` first when multiple carets, a selection, or a hover popup is active, then falls through to dismissing Signature Help or inline bars.
+
 ## Fixed
 
 ### TextRun has no overlay/merge helper for layering highlights

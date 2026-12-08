@@ -202,6 +202,7 @@ fn void Workspace.open_find(&self, Cx* cx) {
 	if (self.pending != NONE || self.active < 0) return;
 	if (self.palette_open(cx)) close_palette(self, cx);
 	self.goto_open = false;
+	self.lsp.rename_open = false;
 	self.find_open = true;
 
 	Tab* tab = self.active_tab();
@@ -239,12 +240,13 @@ fn void Workspace.toggle_replace_row(&self, Cx* cx) {
 	}
 }
 
-<* Close the inline Find or Go to Line bar and return focus to the active editor. *>
+<* Close the inline Find, Go to Line, or Rename Symbol bar and return focus to the active editor. *>
 fn void Workspace.close_inline_bar(&self, Cx* cx) {
-	if (!self.find_open && !self.goto_open) return;
+	if (!self.find_open && !self.goto_open && !self.lsp.rename_open) return;
 	self.find_open = false;
 	self.replace_open = false;
 	self.goto_open = false;
+	self.lsp.rename_open = false;
 	sync_find_state(self, cx);
 	restore_editor_focus(self, cx);
 }
@@ -382,6 +384,7 @@ fn void Workspace.open_go_to_line(&self, Cx* cx) {
 	if (self.palette_open(cx)) close_palette(self, cx);
 	self.find_open = false;
 	self.replace_open = false;
+	self.lsp.rename_open = false;
 	self.goto_open = true;
 	sync_find_state(self, cx);
 
@@ -424,9 +427,11 @@ fn void Workspace.submit_go_to_line(&self, Cx* cx) {
 }
 
 fn void render_inline_editor_bar(Workspace* self, Cx* cx, Theme* t, Tab* active) @private {
-	if (!active || (!self.find_open && !self.goto_open)) return;
+	if (!active || (!self.find_open && !self.goto_open && !self.lsp.rename_open)) return;
 	if (self.find_open) {
 		render_find_bar(self, cx, t, active);
+	} else if (self.lsp.rename_open) {
+		render_rename_bar(self, cx, t);
 	} else {
 		render_goto_bar(self, cx, t, active);
 	}

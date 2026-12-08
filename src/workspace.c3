@@ -21,6 +21,7 @@ enum PaletteMode {
 	SYMBOLS, // Cmd/Ctrl+R: document symbols in active file
 	WORKSPACE_SYMBOLS, // Cmd/Ctrl+T: symbols across all workspace source files
 	DEFINITIONS, // multi-location LSP Go to Definition picker
+	CODE_ACTIONS, // Cmd/Ctrl+.: LSP Quick Fix / Code Actions picker
 }
 
 <* One-based line and character column of a caret in the editor. *>
@@ -114,6 +115,7 @@ struct Workspace {
 	List{syntax::DocumentSymbol} palette_symbols; // parallels items shown in SYMBOLS mode
 	List{WorkspaceSymbol} palette_workspace_symbols; // parallels items shown in WORKSPACE_SYMBOLS mode
 	List{lsp::Location} palette_definitions; // parallels items shown in DEFINITIONS mode
+	List{lsp::CodeAction} palette_code_actions; // parallels items shown in CODE_ACTIONS mode
 	NavHistory nav; // back/forward cursor navigation history
 	Scroll problems_scroll; // vertical scroll for the Problems panel
 	Scroll output_scroll; // vertical scroll for the Output panel
@@ -174,6 +176,8 @@ fn entity::Handle{Workspace} create_workspace(
 	fs_tf.look_of = &inline_field_look;
 	kit::TextField km_filter_tf = kit::text_field(placeholder: "Filter key bindings…", width: 260);
 	km_filter_tf.look_of = &inline_field_look;
+	kit::TextField rename_tf = kit::text_field(placeholder: "New symbol name…", width: 200);
+	rename_tf.look_of = &inline_field_look;
 
 	kit::MenuBar menu = kit::menu_bar();
 	menu.look_of = &workspace_menu_look;
@@ -208,12 +212,14 @@ fn entity::Handle{Workspace} create_workspace(
 	ws.palette_symbols.init(mem);
 	ws.palette_workspace_symbols.init(mem);
 	ws.palette_definitions.init(mem);
+	ws.palette_code_actions.init(mem);
 	ws.nav.init();
 	ws.tasks.init(enable_git);
 	ws.search.matches.init(mem);
 	ws.output.init(mem);
 	ws.output_lines.init(mem);
 	ws.lsp.init(enable_lsp);
+	ws.lsp.rename_input = entity::create(app, rename_tf);
 	ws.settings = alloc::new(mem, Settings);
 	ws.settings.init(config_dir);
 	ws.find_state = alloc::new(mem, FindState);
@@ -296,6 +302,8 @@ fn void Workspace.free(&self) {
 	self.palette_workspace_symbols.free();
 	clear_palette_definitions(&self.palette_definitions);
 	self.palette_definitions.free();
+	clear_code_actions(&self.palette_code_actions);
+	self.palette_code_actions.free();
 	self.nav.free();
 	self.output.free();
 	foreach (s : self.output_lines) {
@@ -986,6 +994,10 @@ fn void Workspace.palette_confirmed(&self, Cx* cx) {
 				}
 			}
 		};
+		return;
+	}
+	if (mode == CODE_ACTIONS && chosen < self.palette_code_actions.len()) {
+		self.apply_chosen_code_action(cx, chosen);
 	}
 }
 
@@ -1049,6 +1061,9 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case TRIGGER_COMPLETION: self.trigger_completion(cx);
 		case GO_TO_DEFINITION: self.go_to_definition(cx);
 		case FIND_REFERENCES: self.find_references(cx);
+		case RENAME_SYMBOL: self.open_rename_symbol(cx);
+		case CODE_ACTIONS: self.request_code_actions(cx);
+		case SIGNATURE_HELP: self.show_signature_help(cx);
 		case SHOW_HOVER: self.show_hover(cx);
 		case NEXT_DIAGNOSTIC: self.next_diagnostic(cx);
 		case FORMAT_DOCUMENT: self.format_document(cx);
@@ -1235,12 +1250,46 @@ fn void Workspace.editor_pane_key(&self, Cx* cx, KeyEvent event) {
 		cx.skip_render();
 		return;
 	}
+	if (event.key == ESCAPE && !event.mods.ctrl && !event.mods.alt && !event.mods.cmd && !event.mods.shift) {
+		// shortcut: qbui gap kit::Editor consumes Escape even with a single collapsed caret, remove when qbui has it
+		Tab* tab = self.active_tab();
+		if (tab) {
+			kit::Editor* ed = tab.editor.get(cx)!!;
+			kit::Selection sel = ed.selection();
+			if (ed.selections.len() > 1 || sel.anchor != sel.caret || ed.hover_text.len > 0) {
+				tab.editor.@change(cx ; kit::Editor* e) {
+					e.act(cx, SINGLE_CARET);
+				};
+				return;
+			}
+		}
+		if (self.lsp.signature_open) {
+			self.dismiss_signature_help(cx);
+			return;
+		}
+		if (self.find_open || self.goto_open || self.lsp.rename_open) {
+			self.close_inline_bar(cx);
+			return;
+		}
+	}
 	if (matches_command_chord(self.settings, GO_TO_DEFINITION, event)) {
 		self.go_to_definition(cx);
 		return;
 	}
 	if (matches_command_chord(self.settings, NEXT_DIAGNOSTIC, event)) {
 		self.next_diagnostic(cx);
+		return;
+	}
+	if (matches_command_chord(self.settings, RENAME_SYMBOL, event)) {
+		self.open_rename_symbol(cx);
+		return;
+	}
+	if (matches_command_chord(self.settings, CODE_ACTIONS, event)) {
+		self.request_code_actions(cx);
+		return;
+	}
+	if (matches_command_chord(self.settings, SIGNATURE_HELP, event)) {
+		self.show_signature_help(cx);
 		return;
 	}
 	cx.propagate();
@@ -1284,6 +1333,24 @@ fn void Workspace.context_menu(&self, Cx* cx) {
 					.keys = s.command_keys(GO_TO_DEFINITION),
 					.on = cx.handler(&Workspace.go_to_definition),
 					.icon = qbui::icon(Lucide.EXTERNAL_LINK),
+				},
+				{
+					.label = "Find References",
+					.keys = s.command_keys(FIND_REFERENCES),
+					.on = cx.handler(&Workspace.find_references),
+					.icon = qbui::icon(Lucide.SEARCH),
+				},
+				{
+					.label = "Rename Symbol…",
+					.keys = s.command_keys(RENAME_SYMBOL),
+					.on = cx.handler(&Workspace.open_rename_symbol),
+					.icon = qbui::icon(Lucide.PENCIL),
+				},
+				{
+					.label = "Quick Fix / Code Actions…",
+					.keys = s.command_keys(CODE_ACTIONS),
+					.on = cx.handler(&Workspace.request_code_actions),
+					.icon = qbui::icon(Lucide.CIRCLE_CHECK),
 				},
 				{
 					.label = "Show Hover",
@@ -1992,6 +2059,7 @@ fn void render_document_pane(Workspace* self, Cx* cx, Theme* t, kit::Dock* dock,
 	Tab* tab = &self.tabs[idx];
 	cx.@div({ .flex = COLUMN, .grow = 1, .bg = t.background }) {
 		render_breadcrumbs_bar(self, cx, t, tab);
+		render_signature_help_bar(self, cx, t, tab);
 		if (active && tab.id == active.id) render_inline_editor_bar(self, cx, t, tab);
 		cx.@div(
 			{ .flex = COLUMN, .grow = 1 },

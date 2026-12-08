@@ -42,8 +42,20 @@ struct LspState {
 	long definition_req_id;
 	ulong definition_tab_id;
 	long references_req_id;
+	long rename_req_id;
+	long code_action_req_id;
+	long signature_req_id;
 	long hover_req_id;
 	ulong hover_tab_id;
+	bool rename_open;
+	entity::Handle{kit::TextField} rename_input;
+	ulong rename_tab_id;
+	lsp::Position rename_pos;
+	String rename_old_name; // heap copy of the original identifier shown in the Rename bar
+	bool signature_open;
+	ulong signature_tab_id;
+	sz signature_line;
+	lsp::SignatureHelp signature_help;
 }
 
 <* Error and warning counts for one file or the workspace. *>
@@ -66,6 +78,8 @@ fn void LspState.free(&self) {
 		self.client = null;
 	}
 	if (self.root_dir.ptr) self.root_dir.free(mem);
+	if (self.rename_old_name.ptr) self.rename_old_name.free(mem);
+	self.signature_help.free(mem);
 	clear_diagnostic_map(&self.diagnostics);
 	self.diagnostics.free();
 	clear_diagnostic_uris(&self.diagnostic_uris);
@@ -609,8 +623,11 @@ fn void apply_lsp_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 				self.handle_definition_locations(cx, ev.locations.array_view());
 			}
 		case RENAME:
+			apply_rename_event(self, cx, ev);
 		case CODE_ACTION:
+			apply_code_action_event(self, cx, ev);
 		case SIGNATURE_HELP:
+			apply_signature_help_event(self, cx, ev);
 		case STDERR:
 			if (ev.line.len) {
 				@pool() {
