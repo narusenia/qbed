@@ -23,107 +23,6 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 
 ## Open
 
-### TextRun has no overlay/merge helper for layering highlights
-
-- Step: 8
-- Tried: Layering tree-sitter syntax colors, Find match backgrounds, whitespace tints, and LSP wavy diagnostic underlines onto a line's `List{TextRun}` for `cx.styled_text`.
-- Got: `qbui_core` requires `TextRun[]` to be sorted and non-overlapping, with no helper to overlay a span onto existing runs while merging independent attributes (`color`, `background`, `underline`, `wavy`, `underline_color`).
-- Expected: A `qbui::overlay_run(List{TextRun}* runs, TextRun overlay)` helper that splits intersecting runs and merges non-zero style attributes while keeping the list sorted and disjoint.
-- Smallest code: `src/find_bar.c3` (`apply_bg_span_to_runs`) and `src/lsp_session.c3` (`apply_span_to_runs`).
-- Workaround in qbed: `shortcut:` comments in `src/find_bar.c3` and `src/lsp_session.c3`.
-
-### Native macOS Edit menu chords bypass focused TextFields in modals and inline bars
-
-- Step: 8
-- Tried: Adding Replace (`replace_input`) and Project Search (`search.input`) `kit::TextField`s alongside `find_input`, `goto_input`, and `palette.input` so `Cmd+A/C/V/X/Z` work naturally in every text field on macOS.
-- Got: On macOS (`MenuSupport.NATIVE_KEYS`), `NSMenu` intercepts Edit menu chords before the focused `TextField` sees them, forcing `Workspace.edit` to enumerate every `TextField` handle by hand.
-- Expected: A `kit::act_on_focused(cx, action)` helper (or automatic Edit-action routing to whichever `TextField`/`Editor` currently holds focus).
-- Smallest code: `src/workspace.c3` (`Workspace.edit`).
-- Workaround in qbed: manual focus checks in `Workspace.edit` (`src/workspace.c3`).
-
-### Handle.spawn / Cx.spawn worker threads have no temp allocator initialized
-
-- Step: 8
-- Tried: Running workspace-wide file search (`project_search_task`) via `cx.spawn(&project_search_task, job)` using `@pool()` / `tmem` helpers (`path::tnew`, `file::load_temp`, `string::tformat`).
-- Got: Runtime panic on the worker thread inside `qbui_core` `src/task.c3:223`: `Use '@pool_init()' to enable the temp allocator on a new thread. A temp allocator is only implicitly created on the main thread.`
-- Expected: `qbui::task::run` wraps the task invocation in `@pool_init() { ... };` so background tasks spawned via `Handle.spawn` / `Cx.spawn` can freely use `@pool()` and `tmem` stdlib helpers without every task boilerplate-initializing one.
-- Smallest code: `qbui_core` `src/task.c3:223` and `src/search_panel.c3` (`project_search_task`).
-- Workaround in qbed: `shortcut:` `@pool_init()` wrapper inside `project_search_task` in `src/search_panel.c3`.
-
-### kit::FileTree has no refresh(), configurable ignore filter, or row context menu
-
-- Step: 9
-- Tried: Refreshing the workspace file tree on disk changes without collapsing expanded folders, skipping build/node_modules directories consistently with Quick Open, and letting users right-click a file/folder row to create, rename, or delete it.
-- Got: `kit::FileTree` (`qbui_kit` `src/headless/file_tree.c3`) only has `load(root)` (which clears all expanded state and scroll offset), hardcodes `.git` and `.DS_Store` in `is_ignored_entry`, and exposes no row right-click handler (`on_right_click` / `on_context_menu`).
-- Expected: `FileTree.refresh()` preserving expanded folders and scroll position, an optional `ignore_of` callback (or ignored name list), and a row right-click / context-menu callback passing the clicked `FileTreeRow`.
-- Smallest code: `src/fs_ops.c3` (`refresh_file_tree`, `render_files_panel_with_actions`).
-- Workaround in qbed: `shortcut:` `refresh_file_tree` snapshots and re-expands directories around `ft.load`, and file actions live in a toolbar above the tree.
-
-### kit::Editor has no whitespace/tab glyph rendering or hard-tab mode
-
-- Step: 10
-- Tried: Visualizing tab characters (`\t`), trailing spaces, and indentation guides in `kit::Editor`, and letting users configure hard-tab (`\t`) insertion vs spaces (e.g. for C3 / `c3fmt`).
-- Got: `Editor.render` (`qbui_kit` `src/editor.c3:1038-1057`) only draws each line via `cx.styled_text(layout.text, runs, line)`, where `TextRun` can tint backgrounds or draw underlines on bytes but cannot draw faint `→` arrows for `\t`, `·` dots for spaces, or vertical indent guide lines. In addition, `Editor.act(TAB)` (`src/editor.c3:343-349`) always inserts `self.tab_width` spaces with no `bool insert_spaces` option to insert `\t`, and `Editor` has no built-in auto-indent on `NEWLINE` or matching-bracket highlight.
-- Expected:
-  1. A `show_whitespace` / `render_whitespace` mode (`NONE`, `SELECTION`, `BOUNDARY`, `ALL`) and optional indent guides on `kit::Editor` rendering faint `→` glyphs for `\t` and `·` dots for spaces.
-  2. `bool insert_spaces` on `kit::Editor` so pressing `Tab` inserts `\t` when false (and auto-indent on `NEWLINE` + optional bracket-pair highlight).
-- Smallest code: `src/editor_actions.c3` (`overlay_whitespace_runs`).
-- Workaround in qbed: `shortcut:` `overlay_whitespace_runs` tints `\t` (with a muted background + accent underline), trailing whitespace (amber background), and spaces via `TextRun`.
-
-### Cx lacks set_tab_stop and add_system_font wrappers for live settings reload
-
-- Step: 10
-- Tried: Updating the monospace font's visual tab stop width (`tab_width`) and reloading a newly configured `font_family` live inside `Workspace.reload_settings(Cx* cx)` when `settings.json` changes.
-- Got: `App.set_tab_stop(FontId, float)` and `App.add_system_font(String)` exist on `App` (`qbui_core` `src/text.c3:137, 155`), but `Cx` exposes neither, so handlers can only apply `font_family` and `set_tab_stop` at startup in `main.c3` without touching `cx.app`.
-- Expected: `Cx.set_tab_stop(FontId id, float spaces)` and `Cx.add_system_font(String name, float weight = 400)` forwarding to `self.app`.
-- Smallest code: `src/main.c3` (`main`) and `src/editor_actions.c3` (`set_tab_width`).
-- Workaround in qbed: `font_family` and `set_tab_stop` apply at startup; live `tab_width` updates `ed.tab_width` and indent actions.
-
-### kit::lsp::LspClient lacks references, rename, codeAction, signatureHelp and stderr forwarding
-
-- Step: 11
-- Tried: Expanding C3 language server UX beyond diagnostics, completion, definition, and hover to include Find References, Rename Symbol, Code Actions (Quick Fix), Signature Help, and surfacing `ccu-lsp` stderr diagnostics in Output.
-- Got: `kit::lsp::LspClient` (`qbui_kit` `src/lsp.c3`) only implements `INITIALIZE`, `COMPLETION`, `DEFINITION`, `HOVER`, and `SHUTDOWN`, and `stderr_drain_main` silently discards all stderr bytes from the language server process.
-- Expected: Request/response support for `textDocument/references`, `textDocument/rename`, `textDocument/codeAction`, and `textDocument/signatureHelp` on `LspClient`, plus forwarding stderr lines as `LspEventKind.STDERR` (and optional `cwd:` / `env:` on `lsp::start`).
-- Smallest code: `qbui_kit` `src/lsp.c3:64-81` (`RequestKind`, `LspEventKind`) and `src/lsp_session.c3`.
-- Workaround in qbed: none (qbed sticks to `kit::lsp`'s implemented requests and adds `Code: Restart Language Server` for recovery).
-
-### kit::Editor.show_hover only renders plain text (no styled runs or Markdown)
-
-- Step: 11
-- Tried: Rendering LSP `textDocument/hover` responses with C3 syntax-colored signatures and Markdown formatting.
-- Got: `Editor.show_hover(String text)` (`qbui_kit` `src/editor.c3:849-864`) renders `self.hover_text` with a single plain `cx.text(...)` call, forcing qbed to strip fenced code blocks into plain text.
-- Expected: Either `show_hover` accepting styled `TextRun[]` (or a hover content callback) so code signatures inside hover cards can be syntax-colored and monospaced.
-- Smallest code: `qbui_kit` `src/editor.c3:849-864` (`hover_popup`) and `src/lsp_session.c3` (`format_hover_plain`).
-- Workaround in qbed: `format_hover_plain` in `src/lsp_session.c3` strips fenced code delimiters to plain text.
-
-### No streaming child-process helper in qbui
-
-- Step: 12
-- Tried: Running project build/test tasks (`c3ro test`, `c3ro build`) and `c3fmt` from qbed and streaming their stdout/stderr lines incrementally into the Output panel.
-- Got: `Handle.spawn` / `Cx.spawn` only supports one-shot task return values (no incremental line/chunk callback or cancellation handle), and `std::os::process::spawn` has no `cwd` option, forcing apps to buffer full output in a `LibcAllocator` worker until the child exits.
-- Expected: A `Handle.watch`-style streaming child-process helper (with `cwd:`, `env:`, incremental stdout/stderr delivery, and cancellation on entity release / `App.free`).
-- Smallest code: `src/git_tasks.c3` (`spawn_workspace_task`, `run_task_worker`, `run_process_capture`).
-- Workaround in qbed: `shortcut:` one-shot `cx.spawn(&run_task_worker, job)` collecting up to 512 KiB until exit in `src/git_tasks.c3`.
-
-### kit::Dock has no right-click context menu hook on document tabs
-
-- Step: 12
-- Tried: Adding a right-click context menu on document tabs (`Close Other Tabs`, `Close All Tabs`, `Copy Relative Path`).
-- Got: `kit::Dock` exposes `on_change` and `on_close` for document tabs, but no `on_context_menu` / `on_right_click` handler reporting which tab was right-clicked.
-- Expected: `dock.on_context_menu(cx, cx.handler(&Workspace.tab_context_menu))` setting `dock.context_panel` (like `dock.closing` on `on_close`).
-- Smallest code: `src/commands.c3` and `src/git_tasks.c3` (`close_other_tabs`, `close_all_tabs`, `copy_relative_path`).
-- Workaround in qbed: tab actions are exposed in the File menu and Command Palette.
-
-### kit::FileTree has no per-row color or badge hook for Git status
-
-- Step: 12
-- Tried: Highlighting Git modified / untracked filenames and adding status badges (`M`, `U`) inside the workspace sidebar file tree.
-- Got: `kit::FileTree` (`qbui_kit` `src/headless/file_tree.c3`) only lets apps customize per-row icons via `icon_of`, with no callback for per-row text color or trailing badge text.
-- Expected: A per-row decoration hook (or optional color/badge fields returned by a callback) on `kit::FileTree`.
-- Smallest code: `src/git_tasks.c3` (`git_status_task`, `apply_git_status_result`).
-- Workaround in qbed: qbed shows the Git branch in the status bar and per-line diff markers in `kit::Editor`'s gutter.
-
 ### kit::CommandPalette binds ctrl+p and ctrl+n, colliding with primary+p and primary+n on Linux and Windows
 
 - Step: 12
@@ -143,6 +42,116 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 - Workaround in qbed: `shortcut:` `TabSyntax` stores `kit::Editor* editor` (safe because `entity::Slot.value` never moves, and cleared before `editor.release(cx)`).
 
 ## Fixed
+
+### TextRun has no overlay/merge helper for layering highlights
+
+- Step: 8
+- Tried: Layering tree-sitter syntax colors, Find match backgrounds, bracket highlights, and LSP wavy diagnostic underlines onto a line's `List{TextRun}` for `cx.styled_text`.
+- Got: `qbui_core` required `TextRun[]` to be sorted and non-overlapping, with no helper to overlay a span onto existing runs while merging independent attributes.
+- Expected: A `qbui::overlay_run(List{TextRun}* runs, TextRun overlay)` helper keeping runs sorted and disjoint.
+- Smallest code: `src/find_bar.c3`, `src/lsp_session.c3`, `src/editor_highlights.c3`.
+- Workaround in qbed: removed (`apply_bg_span_to_runs`, `apply_span_to_runs`, `apply_whitespace_span_to_runs`, and `overlay_highlight_span` deleted).
+- Fixed in qbui `v0.8.2`: `qbui::overlay_run` splits intersecting runs and merges non-zero style attributes in place.
+
+### Native macOS Edit menu chords bypass focused TextFields in modals and inline bars
+
+- Step: 8
+- Tried: Letting `Cmd+A/C/V/X/Z` work naturally in every `kit::TextField` (Find, Replace, Go to Line, Project Search, Command Palette) on macOS without routing through `Workspace.edit`.
+- Got: On macOS (`MenuSupport.NATIVE_KEYS`), `NSMenu` intercepted Edit menu chords before the focused `TextField` saw them, forcing `Workspace.edit` to enumerate every `TextField` handle by hand.
+- Expected: Focused text fields and editors receive Edit chords first before native menu dispatch.
+- Smallest code: `src/workspace.c3` (`Workspace.edit`).
+- Workaround in qbed: removed (deleted the `TextField` focus cascade and `forward_edit_to_text_field` from `src/workspace.c3`).
+- Fixed in qbui `v0.8.2`: macOS delivers key chords to the focused `TextField`/`Editor` before native menu items take them.
+
+### Handle.spawn / Cx.spawn worker threads have no temp allocator initialized
+
+- Step: 8
+- Tried: Running workspace-wide file search (`project_search_task`) via `cx.spawn(&project_search_task, job)` using `@pool()` / `tmem` helpers.
+- Got: Runtime panic on worker threads (`Use '@pool_init()' to enable the temp allocator on a new thread`).
+- Expected: `qbui::task::run` initializes a temp allocator on worker threads automatically.
+- Smallest code: `src/search_panel.c3` (`project_search_task`).
+- Workaround in qbed: removed (replaced `@pool_init` with `@pool()` in `src/search_panel.c3`).
+- Fixed in qbui `v0.8.2`: `qbui::task::run` initializes a temp allocator for every spawned worker thread.
+
+### kit::FileTree has no refresh(), configurable ignore filter, or row context menu
+
+- Step: 9
+- Tried: Refreshing the workspace file tree on disk changes without collapsing expanded folders, skipping build/node_modules directories consistently with Quick Open, and letting users right-click a row to create, rename, or delete files.
+- Got: `kit::FileTree` only had `load(root)` (clearing expanded folders and scroll), hardcoded `.git`/`.DS_Store`, and had no row context-menu hook.
+- Expected: `FileTree.refresh()`, `ignore_of`, and `on_menu`.
+- Smallest code: `src/fs_ops.c3` (`refresh_file_tree`, `workspace_file_tree_ignore`, `Workspace.file_tree_menu`).
+- Workaround in qbed: removed (`refresh_file_tree` now calls `ft.refresh()`, and `ignore_of` + `on_menu` are wired directly).
+- Fixed in qbui `v0.8.2`: `FileTree` gained `refresh()`, `ignore_of`, and `on_menu` (`menu_path`).
+
+### kit::Editor has no whitespace/tab glyph rendering or hard-tab mode
+
+- Step: 10
+- Tried: Visualizing tab characters, spaces, and indentation guides in `kit::Editor`, and letting users toggle hard-tab (`\t`) insertion and auto-indent.
+- Got: `Editor` had no whitespace glyph marks, indent guides, hard-tab mode, auto-indent, or bracket matching.
+- Expected: `show_whitespace`, `show_indent_guides`, `hard_tabs`, `auto_indent`, and bracket matching on `kit::Editor`.
+- Smallest code: `src/settings.c3` (`Settings.apply_to_editor`) and `src/editor_actions.c3`.
+- Workaround in qbed: removed (`overlay_whitespace_runs` deleted; `Editor.show_whitespace`, `show_indent_guides`, `hard_tabs`, and `auto_indent` adopted; qbed keeps its string/comment-aware `overlay_bracket_runs` over `Editor.match_brackets` because `Editor`'s scanner does not skip strings/comments).
+- Fixed in qbui `v0.8.2`: `kit::Editor` added `show_whitespace` (`WhitespaceMarks`), `show_indent_guides`, `hard_tabs`, `auto_indent` (on by default), and `match_brackets`.
+
+### Cx lacks set_tab_stop and add_system_font wrappers for live settings reload
+
+- Step: 10
+- Tried: Updating the monospace font's tab stop width and loading a new `font_family` live inside `Workspace.reload_settings(Cx* cx)` and `Workspace.set_tab_width(Cx* cx, sz width)`.
+- Got: `App.set_tab_stop` and `App.add_system_font` had no `Cx` wrappers.
+- Expected: `Cx.set_tab_stop` and `Cx.add_system_font` forwarding to `self.app`.
+- Smallest code: `src/workspace.c3` (`Workspace.reload_settings`) and `src/editor_actions.c3` (`apply_editor_config_to_tabs`).
+- Workaround in qbed: removed (`reload_settings` and `apply_editor_config_to_tabs` now call `cx.add_system_font` and `cx.set_tab_stop` directly).
+- Fixed in qbui `v0.8.2`: `Cx.set_tab_stop` and `Cx.add_system_font` forward to `self.app`.
+
+### kit::lsp::LspClient lacks references, rename, codeAction, signatureHelp and stderr forwarding
+
+- Step: 11
+- Tried: Running `ccu-lsp` via qbui's process runner without a custom `LspReadJob` pump, forwarding stderr lines to Output, and using `textDocument/references`, `rename`, `codeAction`, and `signatureHelp`.
+- Got: `LspClient` only supported `start`/`read_next_frame`/`process_frame` without references/rename/codeAction/signatureHelp, and silently dropped stderr.
+- Expected: `lsp::run` + `LspClient.receive` with `STDERR` forwarding and `references`/`rename`/`codeAction`/`signatureHelp` requests.
+- Smallest code: `src/lsp_session.c3` (`Workspace.lsp_output`, `Workspace.find_references`).
+- Workaround in qbed: removed (`LspReadJob`, `session` counter, and deprecated `start`/`read_next_frame`/`process_frame` replaced by `lsp::run` and `LspClient.receive`, with `STDERR` shown in Output and `Find References` wired).
+- Fixed in qbui `v0.8.2`: `lsp::run` and `LspClient.receive` drive the server via `Cx.run_process`, forward `LspEventKind.STDERR`, and add `request_references`, `request_rename`, `request_code_action`, and `request_signature_help`.
+
+### kit::Editor.show_hover only renders plain text (no styled runs or Markdown)
+
+- Step: 11
+- Tried: Rendering LSP `textDocument/hover` signatures in a monospace font with C3 syntax colors alongside UI-font docs.
+- Got: `Editor.show_hover(String text)` accepted plain text only, and `TextRun` had no `font` field.
+- Expected: `Editor.show_hover(String text, TextRun[] runs = { })` and `TextRun.font`.
+- Smallest code: `src/lsp_session.c3` (`format_hover_styled`, `apply_hover_event`).
+- Workaround in qbed: removed (`format_hover_plain` replaced by `format_hover_styled` using `TextRun.font` and C3 syntax runs).
+- Fixed in qbui `v0.8.2`: `TextRun.font` allows per-run font overrides and `Editor.show_hover(text, runs)` renders styled hover popups.
+
+### No streaming child-process helper in qbui
+
+- Step: 12
+- Tried: Running project build/test tasks (`c3ro test`, `c3ro build`), `c3fmt`, and `git` commands with `cwd:` and streaming lines incrementally into Output with cancellation.
+- Got: `Handle.spawn` only returned one-shot values and `std::os::process::spawn` lacked `cwd`, forcing custom `LibcAllocator` worker threads buffering output until exit.
+- Expected: Streaming `Handle.run_process` / `Cx.run_process` with `cwd:`, `env:`, line delivery, and cancellation (`end_process` / entity release).
+- Smallest code: `src/git_tasks.c3` (`spawn_workspace_task`, `Workspace.task_output`, `schedule_git_refresh`).
+- Workaround in qbed: removed (`TaskJob`, `GitStatusJob`, `run_task_worker`, `git_status_task`, and `run_process_capture` deleted in favor of `cx.run_process` and `cx.end_process`).
+- Fixed in qbui `v0.8.2`: `Handle.run_process` / `Cx.run_process` run child processes with `Command { args, cwd, env, raw_stdout }`, stream `ProcessOutput` lines/exit, and stop cleanly on `end_process` or `App.free`.
+
+### kit::Dock has no right-click context menu hook on document tabs
+
+- Step: 12
+- Tried: Adding a right-click context menu on document tabs (`Close`, `Close Other Tabs`, `Close All Tabs`, `Copy Relative Path`).
+- Got: `kit::Dock` exposed `on_change` and `on_close`, with no right-click hook reporting the clicked tab.
+- Expected: `dock.on_menu` setting `dock.menu_panel`.
+- Smallest code: `src/git_tasks.c3` (`Workspace.dock_tab_menu`) and `src/workspace.c3`.
+- Workaround in qbed: removed (`self.dock.on_menu` now opens the document tab context menu).
+- Fixed in qbui `v0.8.2`: `Handle{Dock}.on_menu` sets `dock.menu_panel` and delivers right clicks on document tabs.
+
+### kit::FileTree has no per-row color or badge hook for Git status
+
+- Step: 12
+- Tried: Highlighting Git modified/untracked filenames and rendering status badges (`M`, `U`, `A`, `D`, `R`) on `kit::FileTree` rows.
+- Got: `kit::FileTree` only exposed `icon_of`, with no per-row color or trailing badge callback.
+- Expected: A per-row decoration hook returning color and badge text.
+- Smallest code: `src/fs_ops.c3` (`workspace_file_tree_decor`) and `src/git_tasks.c3` (`Workspace.git_status_output`).
+- Workaround in qbed: removed (`FileTree.decor_of` now renders Git status colors and badges on every file row).
+- Fixed in qbui `v0.8.2`: `FileTree.decor_of` (`FileDecor { color, badge }`) colors row names and draws trailing badges.
 
 ### Handle.watch lacks a Cx.watch sibling
 
