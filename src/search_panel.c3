@@ -31,6 +31,7 @@ struct ProjectSearchJob {
 	ulong gen;
 	String root_dir;
 	String query;
+	String path_filter;
 	bool case_sensitive;
 	bool whole_word;
 }
@@ -46,10 +47,13 @@ struct ProjectSearchResult {
 <* Workspace state for the Search dock panel. *>
 struct ProjectSearchState {
 	entity::Handle{kit::TextField} input;
+	entity::Handle{kit::TextField} filter_input;
+	entity::Handle{kit::TextField} replace_input;
 	List{SearchMatch} matches;
 	Scroll scroll;
 	ulong gen; // monotonic counter discarding stale worker results
 	bool searching;
+	bool replace_open;
 	bool case_sensitive;
 	bool whole_word;
 	sz files_with_matches;
@@ -85,6 +89,101 @@ fn void ProjectSearchState.free(&self) {
 }
 
 <*
+ Return whether relative path `rel_path` matches a comma/space-separated `filter` string of include tokens and
+ `!exclude` tokens (supporting `*` wildcards or case-insensitive substring matching). Empty filter matches all paths.
+*>
+fn bool match_path_filter(String rel_path, String filter) {
+	if (!filter.len) return true;
+	bool has_include = false;
+	bool matched_include = false;
+
+	sz i = 0;
+	while (i < filter.len) {
+		while (i < filter.len && (filter[i] == ' ' || filter[i] == '\t' || filter[i] == ',')) i++;
+		if (i >= filter.len) break;
+		sz start = i;
+		while (i < filter.len && filter[i] != ' ' && filter[i] != '\t' && filter[i] != ',') i++;
+		String tok = filter[start..i - 1];
+		if (!tok.len) continue;
+		bool negate = tok[0] == '!';
+		if (negate) tok = tok[1..];
+		if (!tok.len) continue;
+		bool hit = path_token_matches(rel_path, tok);
+		if (negate) {
+			if (hit) return false;
+		} else {
+			has_include = true;
+			if (hit) matched_include = true;
+		}
+	}
+	return !has_include || matched_include;
+}
+
+fn bool path_token_matches(String path, String pattern) @private {
+	bool has_star = false;
+	foreach (c : pattern) {
+		if (c == '*') {
+			has_star = true;
+			break;
+		}
+	}
+	if (!has_star) {
+		if (pattern.len > path.len) return false;
+		for (sz i = 0; i + pattern.len <= path.len; i++) {
+			bool eq = true;
+			for (sz j = 0; j < pattern.len; j++) {
+				char a = path[i + j];
+				char b = pattern[j];
+				if (a == '\\') a = '/';
+				if (b == '\\') b = '/';
+				if (a >= 'A' && a <= 'Z') a += 32;
+				if (b >= 'A' && b <= 'Z') b += 32;
+				if (a != b) {
+					eq = false;
+					break;
+				}
+			}
+			if (eq) return true;
+		}
+		return false;
+	}
+	// Wildcard glob match (`*` matches any sequence of characters, case-insensitive).
+	sz pi = 0;
+	sz ti = 0;
+	sz star_p = -1;
+	sz star_t = 0;
+	while (ti < path.len) {
+		if (pi < pattern.len && pattern[pi] == '*') {
+			star_p = pi++;
+			star_t = ti;
+		} else if (pi < pattern.len) {
+			char a = path[ti];
+			char b = pattern[pi];
+			if (a == '\\') a = '/';
+			if (b == '\\') b = '/';
+			if (a >= 'A' && a <= 'Z') a += 32;
+			if (b >= 'A' && b <= 'Z') b += 32;
+			if (a == b) {
+				pi++;
+				ti++;
+			} else if (star_p >= 0) {
+				pi = star_p + 1;
+				ti = ++star_t;
+			} else {
+				return false;
+			}
+		} else if (star_p >= 0) {
+			pi = star_p + 1;
+			ti = ++star_t;
+		} else {
+			return false;
+		}
+	}
+	while (pi < pattern.len && pattern[pi] == '*') pi++;
+	return pi == pattern.len;
+}
+
+<*
  Scan text files under `root_dir` for `query` (skipping `.git`, `build`, `out`, `node_modules`, `.DS_Store`, binary
  files and files larger than `MAX_SEARCH_FILE_BYTES`), appending up to `MAX_SEARCH_RESULTS` matches allocated in
  `allocator` into `out`.
@@ -97,7 +196,8 @@ fn void search_workspace_files(
 	bool whole_word,
 	List{SearchMatch}* out,
 	sz* files_with_matches_out = null,
-	bool* truncated_out = null
+	bool* truncated_out = null,
+	String path_filter = ""
 ) {
 	free_search_matches(out, allocator);
 	if (files_with_matches_out) *files_with_matches_out = 0;
@@ -122,6 +222,7 @@ fn void search_workspace_files(
 			truncated = true;
 			break;
 		}
+		if (!match_path_filter(f.rel_path, path_filter)) continue;
 		@pool() {
 			if (try sz_bytes = file::get_size(f.full_path)) {
 				if ((long)sz_bytes > MAX_SEARCH_FILE_BYTES) continue;
@@ -179,6 +280,16 @@ fn void Workspace.toggle_search(&self, Cx* cx) {
 	if (!was_showing) cx.focus(self.search.input);
 }
 
+<* Toggle the Replace in Files row inside the Search dock panel. *>
+fn void Workspace.toggle_search_replace_row(&self, Cx* cx) {
+	self.search.replace_open = !self.search.replace_open;
+	if (self.search.replace_open) {
+		cx.focus(self.search.replace_input);
+	} else {
+		cx.focus(self.search.input);
+	}
+}
+
 <* Toggle case sensitivity in Project Search and re-run if a query is active. *>
 fn void Workspace.toggle_search_case(&self, Cx* cx) {
 	self.search.case_sensitive = !self.search.case_sensitive;
@@ -207,11 +318,13 @@ fn void Workspace.run_project_search(&self, Cx* cx) {
 		self.search.scroll = { };
 		return;
 	}
+	String filter = self.search.filter_input.get(cx)!!.text();
 	LibcAllocator libc_alloc;
 	ProjectSearchJob job = {
 		.gen = self.search.gen,
 		.root_dir = self.root_dir.copy(&libc_alloc),
 		.query = query.copy(&libc_alloc),
+		.path_filter = filter.len ? filter.copy(&libc_alloc) : (String) { },
 		.case_sensitive = self.search.case_sensitive,
 		.whole_word = self.search.whole_word,
 	};
@@ -219,9 +332,182 @@ fn void Workspace.run_project_search(&self, Cx* cx) {
 	if (catch err = cx.spawn(&project_search_task, job)) {
 		job.root_dir.free(&libc_alloc);
 		job.query.free(&libc_alloc);
+		if (job.path_filter.ptr) job.path_filter.free(&libc_alloc);
 		self.search.searching = false;
 		logging::error("cannot spawn project search: %s", err);
 	}
+}
+
+<*
+ Replace all occurrences of `query` with `replacement` across matching workspace files on disk (respecting
+ `case_sensitive`, `whole_word`, and `path_filter`), returning total replacements and writing modified file count
+ to `files_changed_out`.
+*>
+fn sz replace_in_workspace_files(
+	String root_dir,
+	String query,
+	String replacement,
+	bool case_sensitive,
+	bool whole_word,
+	String path_filter = "",
+	sz* files_changed_out = null
+) {
+	if (files_changed_out) *files_changed_out = 0;
+	if (!root_dir.len || !query.len) return 0;
+
+	List{WorkspaceFile} files;
+	files.init(mem);
+	defer {
+		free_workspace_files(&files);
+		files.free();
+	}
+	collect_workspace_files(root_dir, &files);
+
+	sz total = 0;
+	sz changed_files = 0;
+	foreach (&f : files) {
+		if (!match_path_filter(f.rel_path, path_filter)) continue;
+		@pool() {
+			if (try sz_bytes = file::get_size(f.full_path)) {
+				if ((long)sz_bytes > MAX_SEARCH_FILE_BYTES) continue;
+			}
+			char[]? raw = file::load_temp(f.full_path);
+			if (catch raw) continue;
+			if (!raw.len || is_binary_data(raw)) continue;
+			sz count = 0;
+			String updated = replace_all_matches(
+				tmem,
+				(String)raw,
+				query,
+				replacement,
+				case_sensitive,
+				whole_word,
+				&count
+			);
+			if (!count) continue;
+			if (@ok(file::save(f.full_path, updated))) {
+				total += count;
+				changed_files++;
+			}
+		};
+	}
+	if (files_changed_out) *files_changed_out = changed_files;
+	return total;
+}
+
+<* Replace all occurrences of the Project Search query across matching workspace files and sync open tabs. *>
+fn void Workspace.replace_in_project(&self, Cx* cx) {
+	if (self.pending != NONE || !self.root_dir.len) return;
+	String query = self.search.input.get(cx)!!.text();
+	if (!query.len) return;
+	String replacement = self.search.replace_input.get(cx)!!.text();
+	String filter = self.search.filter_input.get(cx)!!.text();
+
+	sz total = 0;
+	sz changed_files = 0;
+	@pool() {
+		// Replace on disk for every matching file not currently dirty in an open tab;
+		// update dirty open tabs in memory (undoable) so unsaved edits are never clobbered.
+		List{WorkspaceFile} files;
+		files.init(mem);
+		defer {
+			free_workspace_files(&files);
+			files.free();
+		}
+		collect_workspace_files(self.root_dir, &files);
+
+		foreach (&f : files) {
+			if (!match_path_filter(f.rel_path, filter)) continue;
+			sz open_idx = find_tab_by_path(self, f.full_path);
+			if (open_idx >= 0) {
+				Tab* tab = &self.tabs[open_idx];
+				kit::Editor* ed = tab.editor.get(cx)!!;
+				if (ed.modified()) {
+					sz count = 0;
+					String updated = replace_all_matches(
+						tmem,
+						ed.text(tmem),
+						query,
+						replacement,
+						self.search.case_sensitive,
+						self.search.whole_word,
+						&count
+					);
+					if (count > 0) {
+						tab.editor.@change(cx ; kit::Editor* e) {
+							sz old_caret = e.caret();
+							replace_range_undoable(e, 0, e.buffer.text.len(), updated, keep_selection: false);
+							sz clamped = math::min(old_caret, e.buffer.text.len());
+							e.select(clamped, clamped);
+						};
+						lsp_on_editor_changed(self, cx, tab);
+						total += count;
+						changed_files++;
+					}
+					continue;
+				}
+			}
+
+			if (try sz_bytes = file::get_size(f.full_path)) {
+				if ((long)sz_bytes > MAX_SEARCH_FILE_BYTES) continue;
+			}
+			char[]? raw = file::load_temp(f.full_path);
+			if (catch raw) continue;
+			if (!raw.len || is_binary_data(raw)) continue;
+			sz count = 0;
+			String updated = replace_all_matches(
+				tmem,
+				(String)raw,
+				query,
+				replacement,
+				self.search.case_sensitive,
+				self.search.whole_word,
+				&count
+			);
+			if (!count) continue;
+			if (@ok(file::save(f.full_path, updated))) {
+				total += count;
+				changed_files++;
+				if (open_idx >= 0) {
+					Tab* tab = &self.tabs[open_idx];
+					tab.editor.@change(cx ; kit::Editor* e) {
+						sz old_caret = e.caret();
+						e.set_text(updated);
+						e.mark_saved();
+						sz clamped = math::min(old_caret, e.buffer.text.len());
+						e.select(clamped, clamped);
+					};
+					tab.disk_stamp = probe_file_stamp(tab.path);
+					tab.disk_conflict = false;
+					if (tab.syntax) tab.syntax.tree.dirty = true;
+					lsp_tab_saved(self, cx, tab);
+				}
+			}
+		}
+
+		String msg = total ? string::tformat(
+			"Replaced %d %s in %d %s",
+			total,
+			total == 1 ? "match" : "matches",
+			changed_files,
+			changed_files == 1 ? "file" : "files"
+		)
+			: "No matches to replace";
+		self.set_status(msg);
+		self.append_output(msg);
+		if (total > 0) {
+			self.toaster.show(
+				cx,
+				{
+					.title = "Replace in Files",
+					.description = msg,
+					.kind = SUCCESS,
+					.duration = qbui::ms(3000),
+				}
+			);
+		}
+	};
+	self.run_project_search(cx);
 }
 
 <* Open the file for search match `index` and select the matched range in its editor. *>
@@ -282,6 +568,7 @@ fn WorkspaceMsg project_search_task(ProjectSearchJob job) @private {
 	defer {
 		if (job.root_dir.ptr) job.root_dir.free(&libc_alloc);
 		if (job.query.ptr) job.query.free(&libc_alloc);
+		if (job.path_filter.ptr) job.path_filter.free(&libc_alloc);
 	}
 	ProjectSearchResult* res = alloc::new(&libc_alloc, ProjectSearchResult);
 	*res = { .gen = job.gen };
@@ -296,7 +583,8 @@ fn WorkspaceMsg project_search_task(ProjectSearchJob job) @private {
 			job.whole_word,
 			&res.matches,
 			&res.files_with_matches,
-			&res.truncated
+			&res.truncated,
+			path_filter: job.path_filter
 		);
 	};
 	return { .kind = PROJECT_SEARCH_DONE, .search_result = res };
@@ -317,6 +605,13 @@ fn void render_search_panel(Workspace* self, Cx* cx, Theme* t) @private {
 			cx.on_key("enter", &Workspace.run_project_search),
 			cx.on_key("escape", &Workspace.focus_active_editor)
 		) {
+			render_inline_icon_btn(
+				cx,
+				t,
+				qbui::icon(self.search.replace_open ? Lucide.CHEVRON_DOWN : Lucide.CHEVRON_RIGHT),
+				"Toggle Replace in Files",
+				cx.on_click(&Workspace.toggle_search_replace_row)
+			);
 			cx.icon(Lucide.SEARCH, { .w = 13, .color = t.muted });
 			cx.view(self.search.input);
 			render_search_flag_btn(
@@ -336,6 +631,7 @@ fn void render_search_panel(Workspace* self, Cx* cx, Theme* t) @private {
 				cx.on_click(&Workspace.toggle_search_whole_word)
 			);
 			kit::button(cx, "Search", cx.on_click(&Workspace.run_project_search), GHOST);
+			cx.view(self.search.filter_input);
 			cx.box({ .grow = 1 });
 			if (self.search.searching) {
 				cx.text("Searching…", { .color = t.muted, .font_size = t.font_size.sm, .nowrap = true });
@@ -350,6 +646,23 @@ fn void render_search_panel(Workspace* self, Cx* cx, Theme* t) @private {
 				cx.text(summary, { .color = t.muted, .font_size = t.font_size.sm, .nowrap = true });
 			}
 		};
+		if (self.search.replace_open) {
+			cx.@div(
+				{
+					.flex = ROW,
+					.align = CENTER,
+					.gap = t.space * 1.5f,
+					.px = t.space * 3,
+					.pb = t.space * 1.5f,
+					.bg = t.surface,
+				},
+				cx.on_key("escape", &Workspace.focus_active_editor)
+			) {
+				cx.icon(Lucide.PENCIL, { .w = 13, .color = t.muted });
+				cx.view(self.search.replace_input);
+				kit::button(cx, "Replace All", cx.on_click(&Workspace.replace_in_project), GHOST);
+			};
+		}
 		cx.box({ .h = 1, .bg = t.border });
 		if (!self.root_dir.len) {
 			cx.text(

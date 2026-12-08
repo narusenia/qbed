@@ -16,6 +16,7 @@ qbed stayed a local repository until every step below was done; it was then publ
 | 10 | Done | Whitespace / tab visualization, code editing actions (comment toggle, line move/duplicate, select next occurrence, indent/outdent), `settings.json` (font, size, tab width, wrap, whitespace, format on save), font zoom, session restore and multi-file CLI args | Tab characters and whitespace can be visualized, editor settings live-reload from `settings.json`, and reopening restores folder and tabs |
 | 11 | Done | Document symbols / outline (`Cmd/Ctrl+Shift+O`), breadcrumbs bar, navigate back/forward history, multi-definition picker and LSP restart / polish | Jumping to tree-sitter symbols, navigating back/forward, picking among multiple definitions and restarting `ccu-lsp` all work |
 | 12 | Done | Task & formatter runner (`c3fmt`, `c3ro test`, `c3ro build`), virtualized Output panel with clickable error lines, Problems filtering, tab QoL (`Save All`, large-file guard) and lightweight Git status / diff gutter | Running tests/formatters streams into Output with clickable locations and Git branch + diff markers show in the editor |
+| 13 | Done | Everyday coding polish: matching bracket highlight & jump (`Ctrl+M`), selection occurrence tint, delete/join/sort lines, LF/CRLF & indentation/selection status pills, workspace-wide Go to Symbol (`Cmd/Ctrl+T`), open-tab Quick Open boost, and Project Search path filters & Replace in Files | Bracket matching, line transforms, workspace symbol jumps and filtered Replace in Files work end-to-end and are tested |
 
 ## Look
 

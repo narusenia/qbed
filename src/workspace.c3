@@ -161,8 +161,12 @@ fn entity::Handle{Workspace} create_workspace(
 	replace_tf.look_of = &inline_field_look;
 	kit::TextField goto_tf = kit::text_field(placeholder: "Line[:Column]", width: 160);
 	goto_tf.look_of = &inline_field_look;
-	kit::TextField search_tf = kit::text_field(placeholder: "Search across workspace…", width: 260);
+	kit::TextField search_tf = kit::text_field(placeholder: "Search across workspace…", width: 220);
 	search_tf.look_of = &inline_field_look;
+	kit::TextField search_filter_tf = kit::text_field(placeholder: "Files: src/, !test/", width: 150);
+	search_filter_tf.look_of = &inline_field_look;
+	kit::TextField search_replace_tf = kit::text_field(placeholder: "Replace in files…", width: 220);
+	search_replace_tf.look_of = &inline_field_look;
 	kit::TextField fs_tf = kit::text_field(placeholder: "path/to/file.c3", width: 180);
 	fs_tf.look_of = &inline_field_look;
 	kit::TextField km_filter_tf = kit::text_field(placeholder: "Filter key bindings…", width: 260);
@@ -184,7 +188,11 @@ fn entity::Handle{Workspace} create_workspace(
 		.find_input = entity::create(app, find_tf),
 		.replace_input = entity::create(app, replace_tf),
 		.goto_input = entity::create(app, goto_tf),
-		.search = { .input = entity::create(app, search_tf) },
+		.search = {
+			.input = entity::create(app, search_tf),
+			.filter_input = entity::create(app, search_filter_tf),
+			.replace_input = entity::create(app, search_replace_tf),
+		},
 		.settings_keymap_filter = entity::create(app, km_filter_tf),
 		.watch_settings = watch_settings,
 		.watch_workspace = watch_workspace,
@@ -746,6 +754,14 @@ fn void Workspace.edit(&self, Cx* cx, kit::TextAction action) {
 	}
 	if (cx.focused(self.search.input)) {
 		forward_edit_to_text_field(self.search.input, cx, action);
+		return;
+	}
+	if (cx.focused(self.search.filter_input)) {
+		forward_edit_to_text_field(self.search.filter_input, cx, action);
+		return;
+	}
+	if (cx.focused(self.search.replace_input)) {
+		forward_edit_to_text_field(self.search.replace_input, cx, action);
 		return;
 	}
 	if (self.fs.mode != NONE && cx.focused(self.fs.input)) {

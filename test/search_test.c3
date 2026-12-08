@@ -86,6 +86,43 @@ fn String run_project_search_ui_scenario(String root, String util_c3) {
 	return "";
 }
 
+fn String run_replace_in_files_ui_scenario(String root, String a_c3) {
+	App app;
+	defer app.free();
+	WorkspaceHandle ws = @open_search_ws(&app, path: a_c3, text: "fn void old_name() {}\n", root_dir: root);
+	ws.get(&app)!!.search.input.@change(&app ; tf) {
+		tf.set_text("old_name");
+	};
+	ws.get(&app)!!.search.filter_input.@change(&app ; tf) {
+		tf.set_text("src/");
+	};
+	ws.get(&app)!!.search.replace_input.@change(&app ; tf) {
+		tf.set_text("new_name");
+	};
+	ws.@update(&app ; cx, w) {
+		w.replace_in_project(cx);
+	};
+	Clock start = clock::now();
+	while (ws.get(&app)!!.search.searching && start.to_now().to_duration() < SEARCH_WAIT_DEADLINE) {
+		if (app.needs_frame()) {
+			app.step();
+		} else {
+			thread::sleep_ms(10);
+		}
+	}
+	app.step();
+	if (ws.get(&app)!!.search.searching) return "replace_in_project refresh search timed out".copy(mem);
+
+	kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
+	@pool() {
+		if (ed.text(tmem) != "fn void new_name() {}\n") {
+			return string::format(mem, "active tab did not sync replacement: %s", ed.text(tmem));
+		}
+	};
+	if (ed.modified()) return "clean tab should stay unmodified after disk replace".copy(mem);
+	return "";
+}
+
 module qbed_search_test @test;
 import qbed, qbed_test_util, qbui, qbui::entity, qbui::kit, std::collections::list, std::io::file, std::io::path, std::thread, std::time;
 
@@ -231,5 +268,57 @@ fn void workspace_search_scans_files_skips_ignored_and_binary_and_opens_clicked_
 		String failure = qbed_search_test::run_project_search_ui_scenario((String)root, (String)util_c3);
 		defer if (failure.len) failure.free(mem);
 		test::@check(failure.len == 0, "%s", failure);
+	};
+}
+
+fn void project_search_path_filter_and_replace_in_files_work() {
+	test::@check(qbed::match_path_filter("src/main.c3", ""));
+	test::@check(qbed::match_path_filter("src/main.c3", "src/"));
+	test::@check(!qbed::match_path_filter("test/main_test.c3", "src/"));
+	test::@check(qbed::match_path_filter("src/main.c3", "*.c3, !*test*"));
+	test::@check(!qbed::match_path_filter("test/main_test.c3", "*.c3, !*test*"));
+
+	@pool() {
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step13_replace_in_files");
+		if (path::exists(root)) (void)path::rmtree(root);
+		path::mkdir(root.tappend("src")!!, recursive: true)!!;
+		path::mkdir(root.tappend("test")!!, recursive: true)!!;
+		defer (void)path::rmtree(root);
+
+		path::Path a_c3 = root.tappend("src/a.c3")!!;
+		path::Path b_c3 = root.tappend("src/b.c3")!!;
+		path::Path t_c3 = root.tappend("test/a_test.c3")!!;
+		file::save(a_c3, "fn void old_name() {}\n")!!;
+		file::save(b_c3, "fn void call() { old_name(); old_name(); }\n")!!;
+		file::save(t_c3, "fn void keep() { old_name(); }\n")!!;
+
+		// Filtered search skips test/ when `!test/` is given.
+		List{qbed::SearchMatch} matches;
+		matches.init(mem);
+		defer {
+			qbed::free_search_matches(&matches, mem);
+			matches.free();
+		}
+		sz matched_files = 0;
+		qbed::search_workspace_files(
+			mem,
+			(String)root,
+			"old_name",
+			case_sensitive: true,
+			whole_word: true,
+			out: &matches,
+			files_with_matches_out: &matched_files,
+			path_filter: "src/, !test/"
+		);
+		test::eq(matched_files, 2);
+
+		// Replace in Files through Workspace updates open clean tab + unopened src file, while skipping excluded test/.
+		String failure = qbed_search_test::run_replace_in_files_ui_scenario((String)root, (String)a_c3);
+		defer if (failure.len) failure.free(mem);
+		test::@check(failure.len == 0, "%s", failure);
+
+		test::eq((String)file::load_temp(a_c3)!!, "fn void new_name() {}\n");
+		test::eq((String)file::load_temp(b_c3)!!, "fn void call() { new_name(); new_name(); }\n");
+		test::eq((String)file::load_temp(t_c3)!!, "fn void keep() { old_name(); }\n");
 	};
 }
