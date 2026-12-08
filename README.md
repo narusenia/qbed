@@ -18,7 +18,7 @@ A code editor in the spirit of [Zed](https://zed.dev), written in [C3](https://c
 
 ## Build
 
-qbed runs on macOS, Linux and Windows. The toolchain is pinned with [mise](https://mise.jdx.dev): c3c 0.8.6, [c3ro](https://github.com/narusenia/c3ro) 0.7.3 and ccu-lsp.
+qbed runs on macOS, Linux and Windows. The toolchain is pinned with [mise](https://mise.jdx.dev): c3c 0.8.6, [c3ro](https://github.com/narusenia/c3ro) 0.7.4 and ccu-lsp.
 
 ```sh
 mise install

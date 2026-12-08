@@ -2,7 +2,7 @@
 
 [tools]
 "github:c3lang/c3c" = "0.8.6"
-"github:narusenia/c3ro" = "0.7.3"
+"github:narusenia/c3ro" = "0.7.4"
 "github:narusenia/ccu-lsp" = "0.3.2"
 
 [env]
