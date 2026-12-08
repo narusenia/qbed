@@ -19,6 +19,7 @@ enum PaletteMode {
 	COMMANDS, // Cmd/Ctrl+Shift+P: all workspace commands
 	FILES, // Cmd/Ctrl+P: fuzzy search over workspace files
 	SYMBOLS, // Cmd/Ctrl+R: document symbols in active file
+	WORKSPACE_SYMBOLS, // Cmd/Ctrl+T: symbols across all workspace source files
 	DEFINITIONS, // multi-location LSP Go to Definition picker
 }
 
@@ -110,6 +111,7 @@ struct Workspace {
 	List{CommandId} palette_commands; // parallels items shown in COMMANDS mode
 	List{WorkspaceFile} palette_files; // parallels items shown in FILES mode
 	List{syntax::DocumentSymbol} palette_symbols; // parallels items shown in SYMBOLS mode
+	List{WorkspaceSymbol} palette_workspace_symbols; // parallels items shown in WORKSPACE_SYMBOLS mode
 	List{lsp::Location} palette_definitions; // parallels items shown in DEFINITIONS mode
 	NavHistory nav; // back/forward cursor navigation history
 	Scroll problems_scroll; // vertical scroll for the Problems panel
@@ -194,6 +196,7 @@ fn entity::Handle{Workspace} create_workspace(
 	ws.palette_commands.init(mem);
 	ws.palette_files.init(mem);
 	ws.palette_symbols.init(mem);
+	ws.palette_workspace_symbols.init(mem);
 	ws.palette_definitions.init(mem);
 	ws.nav.init();
 	ws.search.matches.init(mem);
@@ -275,6 +278,8 @@ fn void Workspace.free(&self) {
 	self.palette_files.free();
 	syntax::free_document_symbols(&self.palette_symbols, mem);
 	self.palette_symbols.free();
+	free_workspace_symbols(&self.palette_workspace_symbols, mem);
+	self.palette_workspace_symbols.free();
 	clear_palette_definitions(&self.palette_definitions);
 	self.palette_definitions.free();
 	self.nav.free();
@@ -881,6 +886,25 @@ fn void Workspace.open_file_search(&self, Cx* cx) {
 	}
 	if (self.root_dir.len) {
 		collect_workspace_files(self.root_dir, &self.palette_files);
+		// Bubble currently open tabs to the top of Quick Open while keeping non-open files sorted below.
+		sz insert_at = 0;
+		for (sz i = 0; i < self.palette_files.len(); i++) {
+			bool is_open = false;
+			foreach (&tab : self.tabs) {
+				if (tab.path.len && tab.path == self.palette_files[i].full_path) {
+					is_open = true;
+					break;
+				}
+			}
+			if (is_open) {
+				if (i != insert_at) {
+					WorkspaceFile moved = self.palette_files[i];
+					for (sz k = i; k > insert_at; k--) self.palette_files[k] = self.palette_files[k - 1];
+					self.palette_files[insert_at] = moved;
+				}
+				insert_at++;
+			}
+		}
 	} else {
 		free_workspace_files(&self.palette_files);
 		foreach (&tab : self.tabs) {
@@ -891,7 +915,18 @@ fn void Workspace.open_file_search(&self, Cx* cx) {
 	@pool() {
 		kit::PaletteItem[] items = mem::temp_array(kit::PaletteItem, self.palette_files.len());
 		foreach (i, &f : self.palette_files) {
-			items[i] = { .label = f.rel_path, .icon = kit::file_icon(f.rel_path) };
+			bool is_open = false;
+			foreach (&tab : self.tabs) {
+				if (tab.path.len && tab.path == f.full_path) {
+					is_open = true;
+					break;
+				}
+			}
+			items[i] = {
+				.label = f.rel_path,
+				.detail = is_open ? "Open" : "",
+				.icon = kit::file_icon(f.rel_path),
+			};
 		}
 		self.palette_mode = FILES;
 		String empty = self.root_dir.len ? "No matching files"
@@ -932,6 +967,26 @@ fn void Workspace.palette_confirmed(&self, Cx* cx) {
 			};
 			cx.focus(tab.editor);
 		}
+		return;
+	}
+	if (mode == WORKSPACE_SYMBOLS && chosen < self.palette_workspace_symbols.len()) {
+		WorkspaceSymbol sym = self.palette_workspace_symbols[chosen];
+		@pool() {
+			String target_path = sym.full_path.tcopy();
+			sz target_off = sym.start_byte;
+			record_nav_point(self, cx);
+			if (self.open_file(cx, target_path)) {
+				Tab* active = self.active_tab();
+				if (active) {
+					active.editor.@change(cx ; kit::Editor* ed) {
+						sz clamped = target_off <= ed.buffer.text.len() ? target_off : ed.buffer.text.len();
+						ed.select(clamped, clamped);
+						ed.reveal_caret();
+					};
+					cx.focus(active.editor);
+				}
+			}
+		};
 		return;
 	}
 	if (mode == DEFINITIONS && chosen < self.palette_definitions.len()) {
@@ -1002,6 +1057,7 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case PROJECT_SEARCH: self.open_project_search(cx);
 		case GO_TO_LINE: self.open_go_to_line(cx);
 		case GO_TO_SYMBOL: self.open_symbol_picker(cx);
+		case GO_TO_WORKSPACE_SYMBOL: self.open_workspace_symbol_picker(cx);
 		case JUMP_TO_MATCHING_BRACKET: self.jump_to_matching_bracket(cx);
 		case NAVIGATE_BACK: self.navigate_back(cx);
 		case NAVIGATE_FORWARD: self.navigate_forward(cx);

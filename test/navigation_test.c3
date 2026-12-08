@@ -186,3 +186,48 @@ fn void multiple_definition_locations_open_definition_picker_and_jump() {
 		test::eq(qbed::caret_position(ws.get(&app)!!.active_editor().get(&app)!!).line, 3);
 	};
 }
+
+fn void workspace_symbol_picker_and_quick_open_prioritization_work() {
+	@pool() {
+		path::Path root = qbed_test_util::unique_temp_dir("qbed_step13_ws_symbols");
+		if (path::exists(root)) (void)path::rmtree(root);
+		path::mkdir(root.tappend("src")!!, recursive: true)!!;
+		defer (void)path::rmtree(root);
+
+		path::Path a_path = root.tappend("src/alpha.c3")!!;
+		path::Path z_path = root.tappend("src/zeta.c3")!!;
+		file::save(a_path, "module alpha;\nstruct AlphaConfig {\n\tint value;\n}\nfn void alpha_init() {}\n")!!;
+		file::save(z_path, "module zeta;\nfn int zeta_compute(int n) => n * 2;\n")!!;
+
+		App app;
+		defer app.free();
+		WorkspaceHandle ws = qbed_nav_test::@open_nav_ws(
+			&app,
+			path: (String)z_path,
+			text: "module zeta;\nfn int zeta_compute(int n) => n * 2;\n",
+			root_dir: (String)root
+		);
+
+		// Quick Open prioritizes the currently open tab (`src/zeta.c3`) ahead of alphabetical `src/alpha.c3`.
+		app.press("primary+p");
+		test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.FILES);
+		test::eq(ws.get(&app)!!.palette_files.len(), 2);
+		test::eq(ws.get(&app)!!.palette_files[0].rel_path, "src/zeta.c3");
+		test::eq(ws.get(&app)!!.palette.get(&app)!!.items[0].detail, "Open");
+		app.press("escape");
+
+		// Cmd/Ctrl+T indexes symbols across all workspace source files and jumps across files.
+		app.press("primary+t");
+		test::eq(ws.get(&app)!!.palette_mode, qbed::PaletteMode.WORKSPACE_SYMBOLS);
+		test::@check(ws.get(&app)!!.palette_workspace_symbols.len() >= 3);
+		app.type_text("alpha_init");
+		app.press("enter");
+
+		test::eq(ws.get(&app)!!.active_path(), (String)a_path);
+		test::eq(qbed::caret_position(ws.get(&app)!!.active_editor().get(&app)!!).line, 5);
+
+		// Navigate Back returns to zeta.c3 cleanly.
+		app.press("alt+[");
+		test::eq(ws.get(&app)!!.active_path(), (String)z_path);
+	};
+}

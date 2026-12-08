@@ -51,6 +51,7 @@ enum CommandId : (String key_name) {
 	PROJECT_SEARCH { "project_search" },
 	GO_TO_LINE { "go_to_line" },
 	GO_TO_SYMBOL { "go_to_symbol" },
+	GO_TO_WORKSPACE_SYMBOL { "go_to_workspace_symbol" },
 	JUMP_TO_MATCHING_BRACKET { "jump_to_matching_bracket" },
 	NAVIGATE_BACK { "navigate_back" },
 	NAVIGATE_FORWARD { "navigate_forward" },
@@ -178,6 +179,16 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 	{ PROJECT_SEARCH, EDIT, "Find in Files…", "Edit: Find in Files…", "primary+shift+f", false, false, false },
 	{ GO_TO_LINE, EDIT, "Go to Line…", "Edit: Go to Line…", "ctrl+g", true, false, false },
 	{ GO_TO_SYMBOL, EDIT, "Go to Symbol…", "Code: Go to Symbol in File…", "primary+r", true, false, false },
+	{
+		GO_TO_WORKSPACE_SYMBOL,
+		EDIT,
+		"Go to Symbol in Workspace…",
+		"Code: Go to Symbol in Workspace…",
+		"primary+t",
+		false,
+		false,
+		false
+	},
 	{
 		JUMP_TO_MATCHING_BRACKET,
 		EDIT,

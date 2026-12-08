@@ -1,9 +1,34 @@
 // Document symbol outline picker (Cmd/Ctrl+R), editor breadcrumbs bar, navigation back/forward history, and multi-definition picker.
 module qbed;
-import qbui::kit::lsp, qbed::syntax, qbui, qbui::entity, qbui::kit, qbui::kit::headless, std::collections::list, std::math;
+import qbui::kit::lsp, qbed::syntax, qbui, qbui::entity, qbui::kit, qbui::kit::headless, std::collections::list, std::io::file, std::math;
 
 <* Maximum entries kept in the back/forward navigation stacks. *>
 const sz MAX_NAV_HISTORY = 64;
+
+<* Limits for workspace-wide symbol collection (`Cmd/Ctrl+T`). *>
+const sz MAX_WORKSPACE_SYMBOL_FILES = 500;
+const sz MAX_WORKSPACE_SYMBOLS = 2000;
+const long MAX_WORKSPACE_SYMBOL_FILE_BYTES = 512 * 1024;
+
+<* One symbol discovered across the open workspace for the `Cmd/Ctrl+T` picker. *>
+struct WorkspaceSymbol {
+	String name;
+	String full_path;
+	String rel_path;
+	syntax::SymbolKind kind;
+	sz line; // 0-based line number
+	sz start_byte;
+}
+
+<* Free heap strings inside `list` and clear it. *>
+fn void free_workspace_symbols(List{WorkspaceSymbol}* list, Allocator allocator) {
+	foreach (&s : *list) {
+		if (s.name.ptr) s.name.free(allocator);
+		if (s.full_path.ptr) s.full_path.free(allocator);
+		if (s.rel_path.ptr) s.rel_path.free(allocator);
+	}
+	list.clear();
+}
 
 <* One recorded cursor location in the workspace navigation history. *>
 struct NavLocation {
@@ -118,6 +143,118 @@ fn void Workspace.open_symbol_picker(&self, Cx* cx) {
 		self.palette_mode = SYMBOLS;
 		self.palette.@change(cx ; kit::CommandPalette* pal) {
 			pal.open_items(cx, items, placeholder: "Go to symbol in file…", empty_message: "No symbols in this file");
+		};
+	};
+}
+
+<* Open the CommandPalette in WORKSPACE_SYMBOLS mode listing symbols across all supported files in the workspace. *>
+fn void Workspace.open_workspace_symbol_picker(&self, Cx* cx) {
+	if (self.pending != NONE) return;
+	if (self.palette_open(cx) && self.palette_mode == WORKSPACE_SYMBOLS) {
+		close_palette(self, cx);
+		restore_editor_focus(self, cx);
+		return;
+	}
+	free_workspace_symbols(&self.palette_workspace_symbols, mem);
+
+	@pool() {
+		// Index open tabs first using live in-memory buffer text so unsaved declarations show immediately.
+		List{String} indexed_paths;
+		indexed_paths.tinit(self.tabs.len());
+		foreach (&tab : self.tabs) {
+			if (!tab.path.len || !tab.syntax) continue;
+			kit::Editor* ed = tab.editor.get(cx)!!;
+			ensure_tab_symbols(tab, ed);
+			String rel = display_path(tab.path, self.root_dir);
+			indexed_paths.push(tab.path);
+			foreach (&sym : tab.syntax.symbols) {
+				if (self.palette_workspace_symbols.len() >= MAX_WORKSPACE_SYMBOLS) break;
+				self.palette_workspace_symbols.push(
+					{
+						.name = sym.name.copy(mem),
+						.full_path = tab.path.copy(mem),
+						.rel_path = rel.copy(mem),
+						.kind = sym.kind,
+						.line = sym.line,
+						.start_byte = sym.start_byte,
+					}
+				);
+			}
+		}
+
+		if (self.root_dir.len && self.syntax && self.palette_workspace_symbols.len() < MAX_WORKSPACE_SYMBOLS) {
+			List{WorkspaceFile} files;
+			files.init(mem);
+			defer {
+				free_workspace_files(&files);
+				files.free();
+			}
+			collect_workspace_files(self.root_dir, &files);
+
+			sz scanned = 0;
+			foreach (&wf : files) {
+				if (scanned >= MAX_WORKSPACE_SYMBOL_FILES) break;
+				if (self.palette_workspace_symbols.len() >= MAX_WORKSPACE_SYMBOLS) break;
+				syntax::Language lang = syntax::language_for_path(wf.rel_path);
+				if (lang == PLAIN) continue;
+
+				bool already_indexed = false;
+				foreach (p : indexed_paths) {
+					if (p == wf.full_path) {
+						already_indexed = true;
+						break;
+					}
+				}
+				if (already_indexed) continue;
+
+				if (try fsize = file::get_size(wf.full_path)) {
+					if (fsize <= 0 || fsize > MAX_WORKSPACE_SYMBOL_FILE_BYTES) continue;
+				} else {
+					continue;
+				}
+				scanned++;
+				@pool() {
+					char[]? raw = file::load_temp(wf.full_path);
+					if (catch raw) continue;
+					String text = (String)raw;
+					syntax::SyntaxTree tree;
+					tree.init(tmem, lang);
+					defer tree.free();
+					tree.parse(self.syntax, text);
+
+					List{syntax::DocumentSymbol} syms;
+					syms.tinit();
+					tree.extract_symbols(text, tmem, &syms);
+					foreach (&sym : syms) {
+						if (self.palette_workspace_symbols.len() >= MAX_WORKSPACE_SYMBOLS) break;
+						self.palette_workspace_symbols.push(
+							{
+								.name = sym.name.copy(mem),
+								.full_path = wf.full_path.copy(mem),
+								.rel_path = wf.rel_path.copy(mem),
+								.kind = sym.kind,
+								.line = sym.line,
+								.start_byte = sym.start_byte,
+							}
+						);
+					}
+				};
+			}
+		}
+
+		kit::PaletteItem[] items = mem::temp_array(kit::PaletteItem, self.palette_workspace_symbols.len());
+		foreach (i, &sym : self.palette_workspace_symbols) {
+			items[i] = {
+				.label = sym.name,
+				.detail = string::tformat("%s · %s:%d", sym.kind.label, sym.rel_path, sym.line + 1),
+				.icon = symbol_kind_icon(sym.kind),
+			};
+		}
+		self.palette_mode = WORKSPACE_SYMBOLS;
+		String empty = self.root_dir.len ? "No symbols found in workspace"
+			: "Open a folder or source file to search symbols";
+		self.palette.@change(cx ; kit::CommandPalette* pal) {
+			pal.open_items(cx, items, placeholder: "Go to symbol in workspace…", empty_message: empty);
 		};
 	};
 }
