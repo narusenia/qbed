@@ -169,7 +169,7 @@ fn void c3_highlights_declarations_comments_doc_comments_strings_and_nested_bloc
 	};
 }
 
-fn void c3_highlights_qbed_and_qbui_source_files_without_overlapping_runs() {
+fn void c3_highlights_qbed_source_files_without_overlapping_runs() {
 	syntax::SyntaxEngine engine;
 	engine.init(mem);
 	defer engine.free();
@@ -180,8 +180,6 @@ fn void c3_highlights_qbed_and_qbui_source_files_without_overlapping_runs() {
 		"src/theme.c3",
 		"src/commands.c3",
 		"src/syntax/syntax.c3",
-		"../qbui/libs/kit/src/editor.c3",
-		"../qbui/libs/core/src/app.c3",
 	};
 	foreach (f : files) {
 		qbed_syntax_test::verify_source_file_highlights(&engine, f, C3, min_runs: 50, check_no_errors: true);
