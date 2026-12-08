@@ -357,3 +357,73 @@ fn void delete_line_join_lines_sort_lines_line_endings_and_status_pills_work() {
 	test::@check(ws.get(&app)!!.settings.editor.insert_spaces);
 	test::@check(qbui::find_text(app.root_tree(), "Spaces: 4") != null);
 }
+
+fn void insert_line_below_above_case_transforms_and_indent_guides_work() @test {
+	App app;
+	WorkspaceHandle ws = @open_actions_ws(&app, "sample.c3", "    alpha();\n    beta();\n");
+	defer app.free();
+
+	kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
+	test::eq(ed.show_indent_guides, true);
+
+	// Caret in the middle of line 1: primary+enter inserts indented line below without splitting.
+	ed.select(6, 6);
+	app.step();
+	app.press("primary+enter");
+	@pool() {
+		test::eq(ed.text(tmem), "    alpha();\n    \n    beta();\n");
+	};
+	test::eq(ed.caret(), (sz)17);
+
+	// Undo, then primary+shift+enter inserts indented line above.
+	app.press("primary+z");
+	@pool() {
+		test::eq(ed.text(tmem), "    alpha();\n    beta();\n");
+	};
+	ed.select(6, 6);
+	app.step();
+	app.press("primary+shift+enter");
+	@pool() {
+		test::eq(ed.text(tmem), "    \n    alpha();\n    beta();\n");
+	};
+	test::eq(ed.caret(), (sz)4);
+
+	// Transform word under caret to uppercase, then selected range to lowercase.
+	app.press("primary+z");
+	ed.select(6, 6);
+	ws.@update(&app ; cx, w) {
+		w.transform_case(cx, uppercase: true);
+	};
+	app.step();
+	@pool() {
+		test::eq(ed.text(tmem), "    ALPHA();\n    beta();\n");
+	};
+	ed.select(4, 9);
+	ws.@update(&app ; cx, w) {
+		w.transform_case(cx, uppercase: false);
+	};
+	app.step();
+	@pool() {
+		test::eq(ed.text(tmem), "    alpha();\n    beta();\n");
+	};
+
+	// Toggle indent guides live and check settings.json serialization round-trip.
+	ws.@update(&app ; cx, w) {
+		w.toggle_indent_guides(cx);
+	};
+	app.step();
+	test::eq(ws.get(&app)!!.settings.editor.show_indent_guides, false);
+	test::eq(ed.show_indent_guides, false);
+
+	@pool() {
+		String saved = qbed::format_default_settings_json(tmem, &ws.get(&app)!!.settings.editor);
+		test::@check(saved.contains("\"show_indent_guides\": false"));
+		qbed::EditorConfig parsed = qbed::default_editor_config();
+		defer parsed.free();
+		List{String} warnings;
+		warnings.tinit();
+		test::@check(qbed::load_settings_json(saved, &parsed, &warnings));
+		test::eq(warnings.len(), (sz)0);
+		test::eq(parsed.show_indent_guides, false);
+	};
+}

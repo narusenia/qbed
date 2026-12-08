@@ -35,10 +35,14 @@ enum CommandId : (String key_name) {
 	MOVE_LINE_UP { "move_line_up" },
 	MOVE_LINE_DOWN { "move_line_down" },
 	DUPLICATE_LINE { "duplicate_line" },
+	INSERT_LINE_BELOW { "insert_line_below" },
+	INSERT_LINE_ABOVE { "insert_line_above" },
 	DELETE_LINE { "delete_line" },
 	JOIN_LINES { "join_lines" },
 	SORT_LINES_ASC { "sort_lines_asc" },
 	SORT_LINES_DESC { "sort_lines_desc" },
+	TRANSFORM_UPPERCASE { "transform_uppercase" },
+	TRANSFORM_LOWERCASE { "transform_lowercase" },
 	TOGGLE_LINE_ENDINGS { "toggle_line_endings" },
 	SELECT_NEXT_OCCURRENCE { "select_next_occurrence" },
 	INDENT_LINES { "indent_lines" },
@@ -78,6 +82,7 @@ enum CommandId : (String key_name) {
 	RESET_LAYOUT { "reset_layout" },
 	TOGGLE_WRAP { "toggle_wrap" },
 	TOGGLE_WHITESPACE { "toggle_whitespace" },
+	TOGGLE_INDENT_GUIDES { "toggle_indent_guides" },
 	ZOOM_IN { "zoom_in" },
 	ZOOM_OUT { "zoom_out" },
 	ZOOM_RESET { "zoom_reset" },
@@ -140,10 +145,23 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 	{ MOVE_LINE_UP, EDIT, "Move Line Up", "Edit: Move Line Up", "alt+up", true, false, false },
 	{ MOVE_LINE_DOWN, EDIT, "Move Line Down", "Edit: Move Line Down", "alt+down", true, false, false },
 	{ DUPLICATE_LINE, EDIT, "Duplicate Line", "Edit: Duplicate Line", "primary+shift+d", true, false, false },
+	{ INSERT_LINE_BELOW, EDIT, "Insert Line Below", "Edit: Insert Line Below", "primary+enter", true, false, false },
+	{
+		INSERT_LINE_ABOVE,
+		EDIT,
+		"Insert Line Above",
+		"Edit: Insert Line Above",
+		"primary+shift+enter",
+		true,
+		false,
+		false
+	},
 	{ DELETE_LINE, EDIT, "Delete Line", "Edit: Delete Line", "primary+shift+k", true, false, false },
 	{ JOIN_LINES, EDIT, "Join Lines", "Edit: Join Lines", "alt+j", true, false, false },
 	{ SORT_LINES_ASC, EDIT, "Sort Lines Ascending", "Edit: Sort Lines Ascending", "", true, false, false },
 	{ SORT_LINES_DESC, EDIT, "Sort Lines Descending", "Edit: Sort Lines Descending", "", true, false, false },
+	{ TRANSFORM_UPPERCASE, EDIT, "Transform to Uppercase", "Edit: Transform to Uppercase", "", true, false, false },
+	{ TRANSFORM_LOWERCASE, EDIT, "Transform to Lowercase", "Edit: Transform to Lowercase", "", true, false, false },
 	{
 		TOGGLE_LINE_ENDINGS,
 		EDIT,
@@ -255,6 +273,7 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 	{ RESET_LAYOUT, VIEW, "Reset Layout", "View: Reset Layout", "", false, false, false },
 	{ TOGGLE_WRAP, VIEW, "Wrap Lines", "View: Toggle Wrap Lines", "", false, false, true },
 	{ TOGGLE_WHITESPACE, VIEW, "Show Whitespace", "View: Cycle Show Whitespace", "", false, false, false },
+	{ TOGGLE_INDENT_GUIDES, VIEW, "Indent Guides", "View: Toggle Indent Guides", "", false, false, false },
 	{ ZOOM_IN, VIEW, "Zoom In", "View: Zoom In", "primary+=", false, false, true },
 	{ ZOOM_OUT, VIEW, "Zoom Out", "View: Zoom Out", "primary+-", false, false, false },
 	{ ZOOM_RESET, VIEW, "Reset Zoom", "View: Reset Zoom", "primary+0", false, false, false },
@@ -324,7 +343,8 @@ fn Icon command_icon(CommandId id) {
 		case TOGGLE_OUTPUT: return qbui::icon(Lucide.TERMINAL);
 		case CLEAR_OUTPUT: return qbui::icon(Lucide.TRASH_2);
 		case RESET_LAYOUT: return qbui::icon(Lucide.REFRESH_CW);
-		case TOGGLE_WHITESPACE: return qbui::icon(Lucide.EYE);
+		case TOGGLE_WHITESPACE:
+		case TOGGLE_INDENT_GUIDES: return qbui::icon(Lucide.EYE);
 		case ZOOM_IN: return qbui::icon(Lucide.PLUS);
 		case ZOOM_OUT: return qbui::icon(Lucide.MINUS);
 		case ZOOM_RESET: return qbui::icon(Lucide.REFRESH_CW);

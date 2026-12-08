@@ -1038,10 +1038,14 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case MOVE_LINE_UP: self.move_lines(cx, -1);
 		case MOVE_LINE_DOWN: self.move_lines(cx, 1);
 		case DUPLICATE_LINE: self.duplicate_line(cx);
+		case INSERT_LINE_BELOW: self.insert_line_below(cx);
+		case INSERT_LINE_ABOVE: self.insert_line_above(cx);
 		case DELETE_LINE: self.delete_lines(cx);
 		case JOIN_LINES: self.join_lines(cx);
 		case SORT_LINES_ASC: self.sort_lines(cx, descending: false);
 		case SORT_LINES_DESC: self.sort_lines(cx, descending: true);
+		case TRANSFORM_UPPERCASE: self.transform_case(cx, uppercase: true);
+		case TRANSFORM_LOWERCASE: self.transform_case(cx, uppercase: false);
 		case TOGGLE_LINE_ENDINGS: self.toggle_line_endings(cx);
 		case SELECT_NEXT_OCCURRENCE: self.select_next_occurrence(cx);
 		case INDENT_LINES: self.indent_lines(cx, outdent: false);
@@ -1081,6 +1085,7 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case RESET_LAYOUT: self.reset_layout(cx);
 		case TOGGLE_WRAP: self.toggle_wrap(cx);
 		case TOGGLE_WHITESPACE: self.cycle_whitespace(cx);
+		case TOGGLE_INDENT_GUIDES: self.toggle_indent_guides(cx);
 		case ZOOM_IN: self.zoom_editor(cx, 1f);
 		case ZOOM_OUT: self.zoom_editor(cx, -1f);
 		case ZOOM_RESET: self.reset_zoom(cx);

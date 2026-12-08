@@ -551,6 +551,88 @@ fn void Workspace.toggle_insert_spaces(&self, Cx* cx) {
 	self.set_status(self.settings.editor.insert_spaces ? "Indent: Spaces" : "Indent: Tabs");
 }
 
+<* Insert a new indented line directly below the primary caret's line and move the caret there. *>
+fn void Workspace.insert_line_below(&self, Cx* cx) {
+	if (self.pending != NONE || self.active < 0) return;
+	Tab* tab = self.active_tab();
+	if (!tab) return;
+	@pool() {
+		tab.editor.@change(cx ; kit::Editor* ed) {
+			rope::Rope* r = &ed.buffer.text;
+			sz line = r.line_of(ed.caret());
+			sz start = r.line_start(line);
+			sz eol = line_end_offset(r, line);
+			bool crlf = buffer_has_crlf(r);
+			String indent = leading_indent(r, line);
+			sz insert_at = eol;
+			if (eol > start && r.byte_at(eol - 1) == '\r') insert_at = eol - 1;
+			String text = string::tformat("%s%s", crlf ? "\r\n" : "\n", indent);
+			replace_range_undoable(ed, insert_at, insert_at, text, keep_selection: false);
+		};
+	};
+	lsp_on_editor_changed(self, cx, tab);
+}
+
+<* Insert a new indented line directly above the primary caret's line and move the caret there. *>
+fn void Workspace.insert_line_above(&self, Cx* cx) {
+	if (self.pending != NONE || self.active < 0) return;
+	Tab* tab = self.active_tab();
+	if (!tab) return;
+	@pool() {
+		tab.editor.@change(cx ; kit::Editor* ed) {
+			rope::Rope* r = &ed.buffer.text;
+			sz line = r.line_of(ed.caret());
+			sz start = r.line_start(line);
+			bool crlf = buffer_has_crlf(r);
+			String indent = leading_indent(r, line);
+			String text = string::tformat("%s%s", indent, crlf ? "\r\n" : "\n");
+			replace_range_undoable(ed, start, start, text, keep_selection: false);
+			ed.select(start + indent.len, start + indent.len);
+		};
+	};
+	lsp_on_editor_changed(self, cx, tab);
+}
+
+<* Transform the active selection (or word under caret when collapsed) to uppercase or lowercase. *>
+fn void Workspace.transform_case(&self, Cx* cx, bool uppercase) {
+	if (self.pending != NONE || self.active < 0) return;
+	Tab* tab = self.active_tab();
+	if (!tab) return;
+	bool changed = false;
+	@pool() {
+		tab.editor.@change(cx ; kit::Editor* ed) {
+			rope::Rope* r = &ed.buffer.text;
+			kit::Selection sel = ed.selection();
+			sz lo = math::min(sel.anchor, sel.caret);
+			sz hi = math::max(sel.anchor, sel.caret);
+			bool had_sel = hi > lo;
+			if (!had_sel) {
+				sz a = lo;
+				sz b = lo;
+				while (a > 0 && is_word_char(r.byte_at(a - 1))) a--;
+				while (b < r.len() && is_word_char(r.byte_at(b))) b++;
+				lo = a;
+				hi = b;
+			}
+			if (hi <= lo) return;
+			String raw = r.copy(tmem, lo, hi);
+			String converted = uppercase ? raw.to_upper_tcopy() : raw.to_lower_tcopy();
+			if (converted == raw) return;
+			replace_range_undoable(ed, lo, hi, converted, keep_selection: had_sel);
+			changed = true;
+		};
+	};
+	if (changed) lsp_on_editor_changed(self, cx, tab);
+}
+
+<* Toggle `show_indent_guides` in the active editor config and live across open editors. *>
+fn void Workspace.toggle_indent_guides(&self, Cx* cx) {
+	if (!self.settings) return;
+	self.settings.editor.show_indent_guides = !self.settings.editor.show_indent_guides;
+	apply_editor_config_to_tabs(self, cx);
+	self.set_status(self.settings.editor.show_indent_guides ? "Indent Guides: On" : "Indent Guides: Off");
+}
+
 <* Toggle `format_on_save` in the active editor config. *>
 fn void Workspace.toggle_format_on_save(&self, Cx* cx) {
 	if (!self.settings) return;
@@ -570,7 +652,7 @@ fn void apply_editor_config_to_tabs(Workspace* self, Cx* cx) @private {
 			ed.tab_width = cfg.tab_width;
 			ed.hard_tabs = !cfg.insert_spaces;
 			ed.show_whitespace = cfg.show_whitespace.to_marks();
-			ed.show_indent_guides = true;
+			ed.show_indent_guides = cfg.show_indent_guides;
 			ed.auto_indent = true;
 			ed.wrap = cfg.wrap;
 		};
@@ -594,6 +676,18 @@ fn sz line_end_offset(rope::Rope* r, sz line) @private {
 
 fn String line_slice(rope::Rope* r, sz line) @private {
 	return r.copy(tmem, r.line_start(line), line_end_offset(r, line));
+}
+
+fn String leading_indent(rope::Rope* r, sz line) @private {
+	sz start = r.line_start(line);
+	sz end = line_end_offset(r, line);
+	sz i = start;
+	while (i < end) {
+		char c = r.byte_at(i);
+		if (c != ' ' && c != '\t') break;
+		i++;
+	}
+	return i > start ? r.copy(tmem, start, i) : "";
 }
 
 fn bool has_selection_range(kit::Editor* ed, sz start, sz end) @private {

@@ -30,6 +30,7 @@ struct EditorConfig {
 	bool insert_spaces; // true = indent actions insert spaces; false = insert `\t`
 	bool wrap; // soft-wrap long lines to editor width
 	WhitespaceMode show_whitespace; // highlight tabs, trailing spaces, or all spaces
+	bool show_indent_guides; // draw faint vertical indentation guides in the editor
 	bool format_on_save; // run `c3fmt` on C3 files when saving
 	long max_file_mb; // warn/refuse opening files larger than this limit (1..100 MiB)
 }
@@ -43,6 +44,7 @@ fn EditorConfig default_editor_config(
 	.insert_spaces = false,
 	.wrap = true,
 	.show_whitespace = NONE,
+	.show_indent_guides = true,
 	.format_on_save = false,
 	.max_file_mb = DEFAULT_MAX_FILE_MB,
 };
@@ -262,7 +264,7 @@ fn void Settings.apply_to_editor(&self, kit::Editor* ed) {
 	ed.tab_width = self.editor.tab_width;
 	ed.hard_tabs = !self.editor.insert_spaces;
 	ed.show_whitespace = self.editor.show_whitespace.to_marks();
-	ed.show_indent_guides = true;
+	ed.show_indent_guides = self.editor.show_indent_guides;
 	ed.auto_indent = true;
 	ed.wrap = self.editor.wrap;
 	ed.keymap.clear();
@@ -420,6 +422,8 @@ fn bool load_settings_json(String text, EditorConfig* out, List{String}* warning
 					read_settings_bool(key, val, &out.insert_spaces, warnings);
 				case "wrap":
 					read_settings_bool(key, val, &out.wrap, warnings);
+				case "show_indent_guides":
+					read_settings_bool(key, val, &out.show_indent_guides, warnings);
 				case "format_on_save":
 					read_settings_bool(key, val, &out.format_on_save, warnings);
 				case "max_file_mb":
@@ -461,6 +465,7 @@ fn String format_default_settings_json(Allocator allocator, EditorConfig* cfg) {
 	out.appendf("  \"insert_spaces\": %s,\n", cfg.insert_spaces ? "true" : "false");
 	out.appendf("  \"wrap\": %s,\n", cfg.wrap ? "true" : "false");
 	out.appendf("  \"show_whitespace\": \"%s\",\n", cfg.show_whitespace.key_name);
+	out.appendf("  \"show_indent_guides\": %s,\n", cfg.show_indent_guides ? "true" : "false");
 	out.appendf("  \"format_on_save\": %s,\n", cfg.format_on_save ? "true" : "false");
 	out.appendf("  \"max_file_mb\": %d\n", cfg.max_file_mb);
 	out.append("}\n");

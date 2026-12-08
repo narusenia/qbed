@@ -229,6 +229,17 @@ fn void render_settings_appearance_tab(Workspace* self, Cx* cx, Theme* t) @priva
 
 			cx.@div({ .flex = ROW, .align = CENTER, .justify = SPACE_BETWEEN, .gap = t.space * 3 }) {
 				cx.@div({ .flex = COLUMN, .gap = t.space / 2 }) {
+					cx.text("Indent Guides", { .color = t.text });
+					cx.text(
+						"Show vertical guides at each indentation level.",
+						{ .color = t.muted, .font_size = t.font_size.sm }
+					);
+				};
+				kit::toggle_switch(cx, "", cfg.show_indent_guides, cx.on_click(&Workspace.toggle_indent_guides));
+			};
+
+			cx.@div({ .flex = ROW, .align = CENTER, .justify = SPACE_BETWEEN, .gap = t.space * 3 }) {
+				cx.@div({ .flex = COLUMN, .gap = t.space / 2 }) {
 					cx.text("Tab Width", { .color = t.text });
 					cx.text(
 						"Visual tab stop width and indent step.",
