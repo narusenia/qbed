@@ -1,53 +1,10 @@
-// Whitespace/tab visualization overlay, code editing actions (comment, line move/duplicate, multi-caret, indent), and editor zoom/settings helpers.
+// Code editing actions (comment, line move/duplicate/delete/join/sort, multi-caret, indent) and editor zoom/settings helpers.
 module qbed;
 import qbed::syntax, qbui, qbui::entity, qbui::kit, rope, std::collections::list, std::math, std::sort;
 
 <* Minimum and maximum editor code font size in logical pixels. *>
 const float MIN_EDITOR_FONT_SIZE = 8;
 const float MAX_EDITOR_FONT_SIZE = 36;
-
-<* Overlay muted highlights onto `runs` to visualize tab characters, trailing spaces, or all spaces on `line`. *>
-fn void overlay_whitespace_runs(Settings* settings, Theme* theme, String line, List{TextRun}* runs) {
-	if (!settings || !line.len) return;
-	WhitespaceMode mode = settings.editor.show_whitespace;
-	if (mode == NONE) return;
-
-	// shortcut: qbui gap kit::Editor has no whitespace/tab glyph rendering or hard-tab mode, remove when qbui has it
-	sz trailing_start = line.len;
-	while (trailing_start > 0 && (line[trailing_start - 1] == ' ' || line[trailing_start - 1] == '\t')) {
-		trailing_start--;
-	}
-
-	Color tab_bg = theme.muted.alpha(40);
-	Color tab_line = theme.primary.alpha(140);
-	Color trail_bg = theme.warning.alpha(64);
-	Color space_bg = theme.muted.alpha(24);
-
-	sz i = 0;
-	while (i < line.len) {
-		char c = line[i];
-		if (c == '\t') {
-			sz start = i;
-			while (i < line.len && line[i] == '\t') i++;
-			Color bg = start >= trailing_start ? trail_bg : tab_bg;
-			apply_whitespace_span_to_runs(runs, start, i, bg, underline: true, underline_color: tab_line);
-		} else if (c == ' ') {
-			sz start = i;
-			while (i < line.len && line[i] == ' ') i++;
-			if (i > trailing_start) {
-				if (mode == ALL && start < trailing_start) {
-					apply_whitespace_span_to_runs(runs, start, trailing_start, space_bg, underline: false);
-				}
-				sz ts = math::max(start, trailing_start);
-				apply_whitespace_span_to_runs(runs, ts, i, trail_bg, underline: false);
-			} else if (mode == ALL) {
-				apply_whitespace_span_to_runs(runs, start, i, space_bg, underline: false);
-			}
-		} else {
-			i++;
-		}
-	}
-}
 
 <* Return the line-comment prefix for `lang`, or `"//"` when plain text. *>
 fn String line_comment_prefix(syntax::Language lang) {
@@ -549,7 +506,7 @@ fn void Workspace.cycle_whitespace(&self, Cx* cx) {
 fn void Workspace.set_whitespace_mode(&self, Cx* cx, WhitespaceMode mode) {
 	if (!self.settings) return;
 	self.settings.editor.show_whitespace = mode;
-	foreach (&tab : self.tabs) tab.editor.notify(cx);
+	apply_editor_config_to_tabs(self, cx);
 	@pool() {
 		self.set_status(string::tformat("Whitespace: %s", mode.label));
 	};
@@ -576,7 +533,7 @@ fn void Workspace.reset_zoom(&self, Cx* cx) {
 	};
 }
 
-<* Update editor tab width live across open editors. *>
+<* Update editor tab width live across open editors and the monospace font's tab stop. *>
 fn void Workspace.set_tab_width(&self, Cx* cx, sz width) {
 	if (!self.settings || width < 1 || width > 16) return;
 	self.settings.editor.tab_width = width;
@@ -586,10 +543,11 @@ fn void Workspace.set_tab_width(&self, Cx* cx, sz width) {
 	};
 }
 
-<* Toggle `insert_spaces` in the active editor config. *>
+<* Toggle `insert_spaces` in the active editor config and live `hard_tabs` across open editors. *>
 fn void Workspace.toggle_insert_spaces(&self, Cx* cx) {
 	if (!self.settings) return;
 	self.settings.editor.insert_spaces = !self.settings.editor.insert_spaces;
+	apply_editor_config_to_tabs(self, cx);
 	self.set_status(self.settings.editor.insert_spaces ? "Indent: Spaces" : "Indent: Tabs");
 }
 
@@ -604,10 +562,16 @@ fn void apply_editor_config_to_tabs(Workspace* self, Cx* cx) @private {
 	if (!self.settings) return;
 	EditorConfig* cfg = &self.settings.editor;
 	self.wrap = cfg.wrap;
+	if (self.font) cx.set_tab_stop(self.font, (float)cfg.tab_width);
 	foreach (&tab : self.tabs) {
 		tab.editor.@change(cx ; kit::Editor* ed) {
+			ed.font = self.font;
 			ed.font_size = cfg.font_size;
 			ed.tab_width = cfg.tab_width;
+			ed.hard_tabs = !cfg.insert_spaces;
+			ed.show_whitespace = cfg.show_whitespace.to_marks();
+			ed.show_indent_guides = true;
+			ed.auto_indent = true;
 			ed.wrap = cfg.wrap;
 		};
 	}
@@ -652,82 +616,4 @@ fn void replace_range_undoable(kit::Editor* ed, sz from, sz to, String replaceme
 	} else {
 		ed.select(from + replacement.len, from + replacement.len);
 	}
-}
-
-// shortcut: qbui gap TextRun has no overlay/merge helper, remove when qbui has it
-fn void apply_whitespace_span_to_runs(
-	List{TextRun}* runs,
-	sz start,
-	sz end,
-	Color bg,
-	bool underline,
-	Color underline_color = { }
-) @private {
-	List{TextRun} merged;
-	merged.tinit(runs.len() + 4);
-	sz cursor = start;
-	foreach (run : *runs) {
-		if (run.end <= start || run.start >= end) {
-			if (cursor < end && run.start >= end) {
-				merged.push(
-					{
-						.start = cursor,
-						.end = end,
-						.background = bg,
-						.underline = underline,
-						.underline_color = underline_color,
-					}
-				);
-				cursor = end;
-			}
-			merged.push(run);
-			continue;
-		}
-		if (run.start < start) {
-			TextRun before = run;
-			before.end = start;
-			merged.push(before);
-		}
-		sz ov_start = math::max(run.start, start);
-		sz ov_end = math::min(run.end, end);
-		if (cursor < ov_start) {
-			merged.push(
-				{
-					.start = cursor,
-					.end = ov_start,
-					.background = bg,
-					.underline = underline,
-					.underline_color = underline_color,
-				}
-			);
-		}
-		TextRun mid = run;
-		mid.start = ov_start;
-		mid.end = ov_end;
-		if (!mid.background.a) mid.background = bg;
-		if (underline && !mid.wavy) {
-			mid.underline = true;
-			if (!mid.underline_color.a) mid.underline_color = underline_color;
-		}
-		merged.push(mid);
-		cursor = ov_end;
-		if (run.end > end) {
-			TextRun after = run;
-			after.start = end;
-			merged.push(after);
-		}
-	}
-	if (cursor < end) {
-		merged.push(
-			{
-				.start = cursor,
-				.end = end,
-				.background = bg,
-				.underline = underline,
-				.underline_color = underline_color,
-			}
-		);
-	}
-	runs.clear();
-	foreach (r : merged) runs.push(r);
 }

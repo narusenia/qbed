@@ -189,7 +189,7 @@ fn void overlay_find_runs(FindState* find, Theme* theme, String line, List{TextR
 	sz i = 0;
 	while (i <= limit) {
 		if (match_at(line, find.query, i, find.case_sensitive, find.whole_word)) {
-			apply_bg_span_to_runs(runs, i, i + find.query.len, bg);
+			qbui::overlay_run(runs, { .start = i, .end = i + find.query.len, .background = bg });
 			i += find.query.len;
 		} else {
 			i++;
@@ -670,47 +670,4 @@ fn sz utf8_column_offset(rope::Rope* r, sz line_start, sz line_end, sz col_zero_
 		col++;
 	}
 	return offset;
-}
-
-// shortcut: qbui gap TextRun has no overlay/merge helper, remove when qbui has it
-fn void apply_bg_span_to_runs(List{TextRun}* runs, sz start, sz end, Color bg) @private {
-	List{TextRun} merged;
-	merged.tinit(runs.len() + 4);
-	sz cursor = start;
-	foreach (run : *runs) {
-		if (run.end <= start || run.start >= end) {
-			if (cursor < end && run.start >= end) {
-				merged.push({ .start = cursor, .end = end, .background = bg });
-				cursor = end;
-			}
-			merged.push(run);
-			continue;
-		}
-		if (run.start < start) {
-			TextRun before = run;
-			before.end = start;
-			merged.push(before);
-		}
-		sz ov_start = math::max(run.start, start);
-		sz ov_end = math::min(run.end, end);
-		if (cursor < ov_start) {
-			merged.push({ .start = cursor, .end = ov_start, .background = bg });
-		}
-		TextRun mid = run;
-		mid.start = ov_start;
-		mid.end = ov_end;
-		mid.background = bg;
-		merged.push(mid);
-		cursor = ov_end;
-		if (run.end > end) {
-			TextRun after = run;
-			after.start = end;
-			merged.push(after);
-		}
-	}
-	if (cursor < end) {
-		merged.push({ .start = cursor, .end = end, .background = bg });
-	}
-	runs.clear();
-	foreach (r : merged) runs.push(r);
 }

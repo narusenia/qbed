@@ -993,52 +993,8 @@ fn void overlay_diagnostic_runs(
 		if (b <= a) b = next_utf8_char_end(line, a);
 		if (b <= a) continue;
 		Color color = diagnostic_color(theme, d.severity);
-		apply_span_to_runs(runs, a, b, color);
+		qbui::overlay_run(runs, { .start = a, .end = b, .wavy = true, .underline_color = color });
 	}
-}
-
-// shortcut: qbui gap TextRun has no overlay/merge helper, remove when qbui has it
-fn void apply_span_to_runs(List{TextRun}* runs, sz start, sz end, Color underline_color) @private {
-	List{TextRun} merged;
-	merged.tinit(runs.len() + 4);
-	sz cursor = start;
-	foreach (run : *runs) {
-		if (run.end <= start || run.start >= end) {
-			if (cursor < end && run.start >= end) {
-				merged.push({ .start = cursor, .end = end, .wavy = true, .underline_color = underline_color });
-				cursor = end;
-			}
-			merged.push(run);
-			continue;
-		}
-		if (run.start < start) {
-			TextRun before = run;
-			before.end = start;
-			merged.push(before);
-		}
-		sz ov_start = math::max(run.start, start);
-		sz ov_end = math::min(run.end, end);
-		if (cursor < ov_start) {
-			merged.push({ .start = cursor, .end = ov_start, .wavy = true, .underline_color = underline_color });
-		}
-		TextRun mid = run;
-		mid.start = ov_start;
-		mid.end = ov_end;
-		mid.wavy = true;
-		if (!mid.underline_color.a) mid.underline_color = underline_color;
-		merged.push(mid);
-		cursor = ov_end;
-		if (run.end > end) {
-			TextRun after = run;
-			after.start = end;
-			merged.push(after);
-		}
-	}
-	if (cursor < end) {
-		merged.push({ .start = cursor, .end = end, .wavy = true, .underline_color = underline_color });
-	}
-	runs.clear();
-	foreach (r : merged) runs.push(r);
 }
 
 fn sz prev_utf8_char_start(String s, sz at) @private {

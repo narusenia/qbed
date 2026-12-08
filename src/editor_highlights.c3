@@ -201,19 +201,39 @@ fn void overlay_bracket_runs(TabSyntax* state, Theme* theme, sz row, String line
 		Color bg = theme.primary.alpha(55);
 		Color ul = theme.primary;
 		if (row == m.open_line && m.open_col < line.len) {
-			overlay_highlight_span(runs, m.open_col, m.open_col + 1, bg, underline: true, underline_color: ul);
+			qbui::overlay_run(
+				runs,
+				{
+					.start = m.open_col,
+					.end = m.open_col + 1,
+					.background = bg,
+					.underline = true,
+					.underline_color = ul
+				}
+			);
 		}
 		if (row == m.match_line && m.match_col < line.len) {
-			overlay_highlight_span(runs, m.match_col, m.match_col + 1, bg, underline: true, underline_color: ul);
+			qbui::overlay_run(
+				runs,
+				{
+					.start = m.match_col,
+					.end = m.match_col + 1,
+					.background = bg,
+					.underline = true,
+					.underline_color = ul,
+				}
+			);
 		}
 	} else if (row == m.open_line && m.open_col < line.len) {
-		overlay_highlight_span(
+		qbui::overlay_run(
 			runs,
-			m.open_col,
-			m.open_col + 1,
-			theme.danger.alpha(65),
-			underline: true,
-			underline_color: theme.danger
+			{
+				.start = m.open_col,
+				.end = m.open_col + 1,
+				.background = theme.danger.alpha(65),
+				.underline = true,
+				.underline_color = theme.danger,
+			}
 		);
 	}
 }
@@ -255,7 +275,7 @@ fn void overlay_selection_occurrence_runs(
 				sz hit_end = hit_start + needle.len;
 				sz abs_start = line_base + hit_start;
 				if (abs_start != sel_a) {
-					overlay_highlight_span(runs, hit_start, hit_end, bg, underline: false);
+					qbui::overlay_run(runs, { .start = hit_start, .end = hit_end, .background = bg });
 				}
 				cursor = hit_end;
 			} else {
@@ -273,85 +293,6 @@ fn bool is_highlightable_selection(String s) @private {
 		if (c != ' ' && c != '\t') has_non_ws = true;
 	}
 	return has_non_ws;
-}
-
-// shortcut: qbui gap TextRun has no overlay/merge helper, remove when qbui has it
-fn void overlay_highlight_span(
-	List{TextRun}* runs,
-	sz start,
-	sz end,
-	Color bg,
-	bool underline,
-	Color underline_color = { }
-) @private {
-	if (end <= start) return;
-	List{TextRun} merged;
-	merged.tinit(runs.len() + 4);
-	sz cursor = start;
-	foreach (run : *runs) {
-		if (run.end <= start || run.start >= end) {
-			if (cursor < end && run.start >= end) {
-				merged.push(
-					{
-						.start = cursor,
-						.end = end,
-						.background = bg,
-						.underline = underline,
-						.underline_color = underline_color,
-					}
-				);
-				cursor = end;
-			}
-			merged.push(run);
-			continue;
-		}
-		if (run.start < start) {
-			TextRun before = run;
-			before.end = start;
-			merged.push(before);
-		}
-		sz ov_start = math::max(run.start, start);
-		sz ov_end = math::min(run.end, end);
-		if (cursor < ov_start) {
-			merged.push(
-				{
-					.start = cursor,
-					.end = ov_start,
-					.background = bg,
-					.underline = underline,
-					.underline_color = underline_color,
-				}
-			);
-		}
-		TextRun mid = run;
-		mid.start = ov_start;
-		mid.end = ov_end;
-		if (!mid.background.a) mid.background = bg;
-		if (underline && !mid.wavy) {
-			mid.underline = true;
-			if (!mid.underline_color.a) mid.underline_color = underline_color;
-		}
-		merged.push(mid);
-		cursor = ov_end;
-		if (run.end > end) {
-			TextRun after = run;
-			after.start = end;
-			merged.push(after);
-		}
-	}
-	if (cursor < end) {
-		merged.push(
-			{
-				.start = cursor,
-				.end = end,
-				.background = bg,
-				.underline = underline,
-				.underline_color = underline_color,
-			}
-		);
-	}
-	runs.clear();
-	foreach (r : merged) runs.push(r);
 }
 
 <* Jump the active editor's caret to the matching partner of the bracket touching the caret. *>

@@ -56,37 +56,49 @@ fn bool has_bg_at(TextRun[] runs, sz offset) {
 module qbed_actions_test @test;
 import qbed, qbed_test_util, qbui, qbui::entity, qbui::kit, std::collections::list, std::io::file, std::io::path;
 
-fn void whitespace_overlay_highlights_tabs_trailing_spaces_and_all_spaces() {
-	qbed::Settings settings;
-	settings.init();
-	defer settings.free();
-	Theme dark = qbed::DARK_THEME;
-	String line = "\tint x = 1;  ";
+fn void editor_uses_kit_whitespace_marks_indent_guides_hard_tabs_and_live_tab_stop() {
+	App app;
+	defer app.free();
+	WorkspaceHandle ws = qbed_actions_test::@open_actions_ws(&app, path: "demo.c3", text: "fn void main() {\n}\n");
+	kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
 
+	// Defaults: indent guides + auto-indent + hard tabs on, whitespace marks off.
+	test::@check(ed.show_indent_guides);
+	test::@check(ed.auto_indent);
+	test::@check(ed.hard_tabs);
+	test::eq(ed.show_whitespace, kit::WhitespaceMarks.NONE);
+
+	// Cycling whitespace maps cleanly onto kit::WhitespaceMarks (`BOUNDARY`, `ALL`, `NONE`).
+	ws.@update(&app ; cx, w) {
+		w.cycle_whitespace(cx);
+	};
+	app.step();
+	test::eq(ed.show_whitespace, kit::WhitespaceMarks.BOUNDARY);
+	ws.@update(&app ; cx, w) {
+		w.cycle_whitespace(cx);
+	};
+	app.step();
+	test::eq(ed.show_whitespace, kit::WhitespaceMarks.ALL);
+
+	// Hard tabs inserts a literal `\t`, while toggling `insert_spaces` inserts spaces.
+	ws.get(&app)!!.active_editor().@change(&app ; e) {
+		e.select(0, 0);
+	};
+	app.step();
+	app.press("tab");
 	@pool() {
-		// Off mode produces no whitespace runs.
-		List{TextRun} none_runs;
-		none_runs.tinit();
-		qbed::overlay_whitespace_runs(&settings, &dark, line, &none_runs);
-		test::eq(none_runs.len(), 0);
-
-		// Tabs & Trailing mode highlights the leading tab (with underline) and trailing spaces, not inner spaces.
-		settings.editor.show_whitespace = TABS;
-		List{TextRun} tab_runs;
-		tab_runs.tinit();
-		qbed::overlay_whitespace_runs(&settings, &dark, line, &tab_runs);
-		test::@check(qbed_actions_test::has_tab_highlight_at(tab_runs.array_view(), 0));
-		test::@check(!qbed_actions_test::has_bg_at(tab_runs.array_view(), 4));
-		test::@check(qbed_actions_test::has_bg_at(tab_runs.array_view(), line.len - 1));
-
-		// All mode also tints internal spaces.
-		settings.editor.show_whitespace = ALL;
-		List{TextRun} all_runs;
-		all_runs.tinit();
-		qbed::overlay_whitespace_runs(&settings, &dark, line, &all_runs);
-		test::@check(qbed_actions_test::has_tab_highlight_at(all_runs.array_view(), 0));
-		test::@check(qbed_actions_test::has_bg_at(all_runs.array_view(), 4));
-		test::@check(qbed_actions_test::has_bg_at(all_runs.array_view(), line.len - 1));
+		test::@check(ed.text(tmem).starts_with("\tfn void"));
+	};
+	ws.@update(&app ; cx, w) {
+		w.set_tab_width(cx, 2);
+		w.toggle_insert_spaces(cx);
+	};
+	app.step();
+	test::@check(!ed.hard_tabs);
+	test::eq(ed.tab_width, 2);
+	app.press("tab");
+	@pool() {
+		test::@check(ed.text(tmem).starts_with("\t  fn void"));
 	};
 }
 

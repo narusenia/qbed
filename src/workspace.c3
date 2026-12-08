@@ -77,7 +77,8 @@ struct Workspace {
 	List{Tab} tabs;
 	sz active; // index of the active tab in `tabs`, or -1 when no tabs are open
 	ulong next_tab_id;
-	FontId font; // monospace font used for newly opened editors
+	FontId font;
+	String loaded_font_family; // heap copy of the last custom monospace family loaded live via `Cx.add_system_font` // monospace font used for newly opened editors
 	bool wrap; // line wrap setting shared by editors in this workspace
 	Settings* settings; // heap-allocated loaded themes and keymap so tab callbacks hold a stable pointer
 	FindState* find_state; // heap-allocated search query shared with editor highlight callbacks
@@ -298,6 +299,7 @@ fn void Workspace.free(&self) {
 	self.output_lines.free();
 	self.tasks.free();
 	if (self.root_dir.ptr) self.root_dir.free(mem);
+	if (self.loaded_font_family.ptr) self.loaded_font_family.free(mem);
 	if (self.status.ptr) self.status.free(mem);
 	if (self.startup_settings_warning.ptr) self.startup_settings_warning.free(mem);
 }
@@ -1167,9 +1169,17 @@ fn void Workspace.reload_settings(&self, Cx* cx, bool from_watcher = false) {
 
 	bool ok = self.settings.reload(&warnings);
 	self.wrap = self.settings.editor.wrap;
+	if (self.settings.editor.font_family.len && self.settings.editor.font_family != self.loaded_font_family) {
+		if (try added = cx.add_system_font(self.settings.editor.font_family)) {
+			self.font = added;
+			replace_string(&self.loaded_font_family, self.settings.editor.font_family);
+		}
+	}
+	if (self.font) cx.set_tab_stop(self.font, (float)self.settings.editor.tab_width);
 	apply_loaded_themes(self, cx);
 	foreach (&tab : self.tabs) {
 		tab.editor.@change(cx ; kit::Editor* ed) {
+			ed.font = self.font;
 			self.settings.apply_to_editor(ed);
 		};
 	}
@@ -2491,7 +2501,6 @@ fn void workspace_editor_highlight(void* data, Theme* theme, sz row, String line
 		syntax::SyntaxPalette palette = state.settings ? state.settings.syntax_palette(theme) : syntax_palette(theme);
 		state.tree.highlight_line(state.engine, &state.buffer.text, row, &palette, runs);
 	}
-	overlay_whitespace_runs(state.settings, theme, line, runs);
 	overlay_selection_occurrence_runs(state, theme, row, line, runs);
 	overlay_bracket_runs(state, theme, row, line, runs);
 	overlay_find_runs(state.find, theme, line, runs);

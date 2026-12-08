@@ -244,6 +244,15 @@ fn String Settings.command_keys(&self, CommandId id) => self.keymap.commands[id.
 <* Return the configured syntax palette matching `t` (dark or light). *>
 fn syntax::SyntaxPalette Settings.syntax_palette(&self, Theme* t) => t.dark ? self.dark_syntax : self.light_syntax;
 
+<* Map qbed's configured `WhitespaceMode` onto qbui's native `kit::WhitespaceMarks`. *>
+fn kit::WhitespaceMarks WhitespaceMode.to_marks(self) {
+	switch (self) {
+		case NONE: return kit::WhitespaceMarks.NONE;
+		case TABS: return kit::WhitespaceMarks.BOUNDARY;
+		case ALL: return kit::WhitespaceMarks.ALL;
+	}
+}
+
 <*
  Apply the loaded keymap overrides in `self` onto `ed`, rebuilding `ed.keymap` from qbui's defaults, workspace edit
  command rebindings and user `"editor"` overrides.
@@ -251,6 +260,10 @@ fn syntax::SyntaxPalette Settings.syntax_palette(&self, Theme* t) => t.dark ? se
 fn void Settings.apply_to_editor(&self, kit::Editor* ed) {
 	ed.font_size = self.editor.font_size;
 	ed.tab_width = self.editor.tab_width;
+	ed.hard_tabs = !self.editor.insert_spaces;
+	ed.show_whitespace = self.editor.show_whitespace.to_marks();
+	ed.show_indent_guides = true;
+	ed.auto_indent = true;
 	ed.wrap = self.editor.wrap;
 	ed.keymap.clear();
 	kit::bind_editor_keys(&ed.keymap);
