@@ -743,47 +743,9 @@ fn void Workspace.cancel_pending(&self, Cx* cx) {
 	if (self.active >= 0) cx.focus(self.tabs[self.active].editor);
 }
 
-<* Forward an editor editing action from a menu item to the active text field or code editor. *>
+<* Forward an editor editing action from a menu item to the active code editor. *>
 fn void Workspace.edit(&self, Cx* cx, kit::TextAction action) {
-	if (self.pending != NONE) return;
-	// On macOS, native OS Edit menus take their chords before the focused TextField, so forward them there.
-	if (self.palette_open(cx)) {
-		forward_edit_to_text_field(self.palette.get(cx)!!.input, cx, action);
-		return;
-	}
-	if (self.find_open && cx.focused(self.find_input)) {
-		forward_edit_to_text_field(self.find_input, cx, action);
-		return;
-	}
-	if (self.find_open && self.replace_open && cx.focused(self.replace_input)) {
-		forward_edit_to_text_field(self.replace_input, cx, action);
-		return;
-	}
-	if (cx.focused(self.search.input)) {
-		forward_edit_to_text_field(self.search.input, cx, action);
-		return;
-	}
-	if (cx.focused(self.search.filter_input)) {
-		forward_edit_to_text_field(self.search.filter_input, cx, action);
-		return;
-	}
-	if (cx.focused(self.search.replace_input)) {
-		forward_edit_to_text_field(self.search.replace_input, cx, action);
-		return;
-	}
-	if (self.fs.mode != NONE && cx.focused(self.fs.input)) {
-		forward_edit_to_text_field(self.fs.input, cx, action);
-		return;
-	}
-	if (self.settings_open && cx.focused(self.settings_keymap_filter)) {
-		forward_edit_to_text_field(self.settings_keymap_filter, cx, action);
-		return;
-	}
-	if (self.goto_open && cx.focused(self.goto_input)) {
-		forward_edit_to_text_field(self.goto_input, cx, action);
-		return;
-	}
-	if (self.active < 0) return;
+	if (self.pending != NONE || self.active < 0) return;
 	self.tabs[self.active].editor.@change(cx ; kit::Editor* e) {
 		e.act(cx, action);
 	};
@@ -1879,12 +1841,6 @@ fn void close_palette(Workspace* self, Cx* cx) @private {
 
 fn void restore_editor_focus(Workspace* self, Cx* cx) @private {
 	if (self.active >= 0) cx.focus(self.tabs[self.active].editor);
-}
-
-fn void forward_edit_to_text_field(entity::Handle{kit::TextField} input, Cx* cx, kit::TextAction action) @private {
-	input.@change(cx ; tf) {
-		tf.act(cx, action);
-	};
 }
 
 fn void apply_loaded_themes(Workspace* self, Cx* cx) @private {

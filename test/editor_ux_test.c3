@@ -293,3 +293,62 @@ fn void headless_skins_render_compact_title_bar_file_tree_and_command_palette() 
 		test::eq(qbed::file_name(ws.get(&app)!!.active_path()), "hello.c3");
 	};
 }
+
+fn void edit_chords_route_directly_to_focused_editor_palette_find_and_goto_fields() {
+	App app;
+	defer app.free();
+	WorkspaceHandle ws = qbed_ux_test::@open_ux_ws(&app, path: "note.txt", text: "hello");
+
+	// 1. Editor: select all, copy, paste twice, undo.
+	app.press("primary+a");
+	app.press("primary+c");
+	app.press("right");
+	app.press("primary+v");
+	@pool() {
+		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "hellohello");
+	};
+	app.press("primary+z");
+	@pool() {
+		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "hello");
+	};
+
+	// 2. Command Palette input: select all, cut, paste, undo without touching editor.
+	app.press("primary+shift+p");
+	app.type_text("wrap");
+	app.press("primary+a");
+	app.press("primary+x");
+	test::eq(ws.get(&app)!!.palette.get(&app)!!.input.get(&app)!!.text(), "");
+	app.press("primary+v");
+	test::eq(ws.get(&app)!!.palette.get(&app)!!.input.get(&app)!!.text(), "wrap");
+	app.press("primary+z");
+	test::eq(ws.get(&app)!!.palette.get(&app)!!.input.get(&app)!!.text(), "");
+	app.press("escape");
+
+	// 3. Inline Find field: select all, copy, paste, undo without touching editor.
+	app.press("primary+f");
+	app.type_text("abc");
+	app.press("primary+a");
+	app.press("primary+c");
+	app.press("right");
+	app.press("primary+v");
+	test::eq(ws.get(&app)!!.find_input.get(&app)!!.text(), "abcabc");
+	app.press("primary+z");
+	test::eq(ws.get(&app)!!.find_input.get(&app)!!.text(), "abc");
+	app.press("escape");
+
+	// 4. Go to Line field: select all, cut, paste, undo without touching editor.
+	app.press("ctrl+g");
+	app.type_text("42");
+	app.press("primary+a");
+	app.press("primary+x");
+	test::eq(ws.get(&app)!!.goto_input.get(&app)!!.text(), "");
+	app.press("primary+v");
+	test::eq(ws.get(&app)!!.goto_input.get(&app)!!.text(), "42");
+	app.press("primary+z");
+	test::eq(ws.get(&app)!!.goto_input.get(&app)!!.text(), "");
+	app.press("escape");
+
+	@pool() {
+		test::eq(ws.get(&app)!!.active_editor().get(&app)!!.text(tmem), "hello");
+	};
+}
