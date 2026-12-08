@@ -410,10 +410,7 @@ fn void render_settings_keymap_tab(Workspace* self, Cx* cx, Theme* t) @private {
 }
 
 fn String editor_action_name(kit::TextAction action) @private {
-	foreach (entry : EDITOR_ACTION_NAMES) {
-		if (entry.action == action) return entry.name;
-	}
-	return "action";
+	return kit::TextAction::names[action.ordinal].to_lower_tcopy();
 }
 
 fn void render_settings_files_tab(Workspace* self, Cx* cx, Theme* t) @private {

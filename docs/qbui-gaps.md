@@ -59,15 +59,6 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 - Smallest code: `src/fs_ops.c3` (`refresh_file_tree`, `render_files_panel_with_actions`).
 - Workaround in qbed: `shortcut:` `refresh_file_tree` snapshots and re-expands directories around `ft.load`, and file actions live in a toolbar above the tree.
 
-### Handle.watch lacks a Cx.watch sibling
-
-- Step: 9
-- Tried: Re-attaching the workspace folder watch inside `Workspace.open_folder(Cx* cx, String dir)` when switching folders.
-- Got: `Cx` exposes `cx.unwatch`, `cx.spawn`, `cx.send_after`, and `cx.send_every`, but has no `cx.watch` method, forcing `Workspace` to store its own `entity::Handle{Workspace} handle` just to call `self.handle.watch(cx, ...)`.
-- Expected: `macro WatchId? Cx.watch(&self, String path, method, bool recursive = false, Duration debounce = WATCH_DEBOUNCE)` matching `Cx.unwatch`.
-- Smallest code: `src/fs_ops.c3` (`sync_workspace_watch`).
-- Workaround in qbed: `shortcut:` `self.handle.watch(cx, ...)` in `src/fs_ops.c3`.
-
 ### kit::Editor has no whitespace/tab glyph rendering or hard-tab mode
 
 - Step: 10
@@ -134,6 +125,16 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 - Workaround in qbed: qbed shows the Git branch in the status bar and per-line diff markers in `kit::Editor`'s gutter.
 
 ## Fixed
+
+### Handle.watch lacks a Cx.watch sibling
+
+- Step: 9
+- Tried: Re-attaching the workspace folder watch inside `Workspace.open_folder(Cx* cx, String dir)` when switching folders.
+- Got: `Cx` exposed `cx.unwatch`, `cx.spawn`, `cx.send_after`, and `cx.send_every`, but had no `cx.watch` method, forcing `Workspace` to call `self.handle.watch(cx, ...)`.
+- Expected: `macro WatchId? Cx.watch(&self, String path, method, bool recursive = false, Duration debounce = WATCH_DEBOUNCE)` matching `Cx.unwatch`.
+- Smallest code: `src/fs_ops.c3` (`sync_workspace_watch`).
+- Workaround in qbed: removed (`sync_workspace_watch` now calls `cx.watch(...)` directly).
+- Fixed in qbui `v0.8.1`: `Cx.watch` forwards to `entity::current(self).watch(...)`.
 
 ### No file-watching API in qbui
 

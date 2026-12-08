@@ -93,51 +93,10 @@ struct Settings {
 	syntax::SyntaxPalette dark_syntax;
 	EditorConfig editor;
 	KeymapSettings keymap;
-	List{keymap::Binding{kit::TextAction}} default_editor_keys;
 	FileStamp settings_stamp;
 	FileStamp themes_stamp;
 	FileStamp keymap_stamp;
 }
-
-struct EditorActionName @private {
-	String name;
-	kit::TextAction action;
-}
-
-const EditorActionName[*] EDITOR_ACTION_NAMES @private = {
-	{ "left", LEFT },
-	{ "right", RIGHT },
-	{ "up", UP },
-	{ "down", DOWN },
-	{ "home", HOME },
-	{ "end", END },
-	{ "select_left", SELECT_LEFT },
-	{ "select_right", SELECT_RIGHT },
-	{ "select_up", SELECT_UP },
-	{ "select_down", SELECT_DOWN },
-	{ "select_home", SELECT_HOME },
-	{ "select_end", SELECT_END },
-	{ "word_left", WORD_LEFT },
-	{ "word_right", WORD_RIGHT },
-	{ "select_word_left", SELECT_WORD_LEFT },
-	{ "select_word_right", SELECT_WORD_RIGHT },
-	{ "delete_word_left", DELETE_WORD_LEFT },
-	{ "delete_word_right", DELETE_WORD_RIGHT },
-	{ "select_all", SELECT_ALL },
-	{ "add_caret_above", ADD_CARET_ABOVE },
-	{ "add_caret_below", ADD_CARET_BELOW },
-	{ "single_caret", SINGLE_CARET },
-	{ "newline", NEWLINE },
-	{ "tab", TAB },
-	{ "backspace", BACKSPACE },
-	{ "delete", DELETE },
-	{ "copy", COPY },
-	{ "cut", CUT },
-	{ "paste", PASTE },
-	{ "undo", UNDO },
-	{ "redo", REDO },
-	{ "complete", COMPLETE },
-};
 
 <*
  Path to qbed's configuration folder, allocated in `allocator`. Honors `QBED_CONFIG_DIR` when set and non-empty,
@@ -241,10 +200,6 @@ fn void Settings.init(&self, String config_dir = "") {
 	self.theme_preset = "default".copy(mem);
 	if (config_dir.len) self.config_dir = config_dir.copy(mem);
 	self.keymap.init();
-	self.default_editor_keys.init(mem);
-	kit::Editor sample = kit::editor();
-	defer sample.free();
-	foreach (b : sample.keymap.bindings) self.default_editor_keys.push(b);
 }
 
 <* Free all heap memory owned by `self`. *>
@@ -253,7 +208,6 @@ fn void Settings.free(&self) {
 	if (self.theme_preset.ptr) self.theme_preset.free(mem);
 	self.editor.free();
 	self.keymap.free();
-	self.default_editor_keys.free();
 	*self = { };
 }
 
@@ -298,8 +252,8 @@ fn void Settings.apply_to_editor(&self, kit::Editor* ed) {
 	ed.font_size = self.editor.font_size;
 	ed.tab_width = self.editor.tab_width;
 	ed.wrap = self.editor.wrap;
-	ed.keymap.bindings.clear();
-	foreach (b : self.default_editor_keys) ed.keymap.bindings.push(b);
+	ed.keymap.clear();
+	kit::bind_editor_keys(&ed.keymap);
 
 	// Keep editor keymap aligned when the user rebinds or unbinds Edit/Code workspace commands.
 	foreach (spec : WORKSPACE_COMMANDS) {
@@ -309,7 +263,7 @@ fn void Settings.apply_to_editor(&self, kit::Editor* ed) {
 		if (command_to_editor_action(spec.id, &action)) {
 			if (spec.keys.len) {
 				if (try old_chord = qbui::chord(spec.keys)) {
-					remove_editor_action_chord(&ed.keymap.bindings, old_chord, action);
+					ed.keymap.unbind_action(old_chord, action);
 				}
 			}
 			if (keys.len) {
@@ -318,13 +272,13 @@ fn void Settings.apply_to_editor(&self, kit::Editor* ed) {
 				}
 			}
 		} else if (keys.len) {
-			if (try claimed = qbui::chord(keys)) remove_editor_chord(&ed.keymap.bindings, claimed);
+			if (try claimed = qbui::chord(keys)) ed.keymap.unbind(claimed);
 		}
 	}
 
 	foreach (ov : self.keymap.editor_overrides) {
 		if (ov.unbind) {
-			remove_editor_chord(&ed.keymap.bindings, ov.chord);
+			ed.keymap.unbind(ov.chord);
 		} else {
 			ed.keymap.bindings.push({ ov.chord, ov.action });
 		}
@@ -923,22 +877,12 @@ fn void apply_one_editor_keymap(String key, Object* val, KeymapSettings* out, Li
 		out.editor_overrides.push({ .chord = parsed, .unbind = true });
 		return;
 	}
-	kit::TextAction action;
-	if (!find_editor_action(name, &action)) {
+	kit::TextAction? action = kit::text_action_named(name);
+	if (catch action) {
 		push_warning(warnings, "%s: unknown editor action \"%s\" for \"%s\"", KEYMAP_FILE_NAME, name, key);
 		return;
 	}
 	out.editor_overrides.push({ .chord = parsed, .unbind = false, .action = action });
-}
-
-fn bool find_editor_action(String name, kit::TextAction* out) @private {
-	foreach (entry : EDITOR_ACTION_NAMES) {
-		if (entry.name.compare_to_ignore_case(name) == 0) {
-			*out = entry.action;
-			return true;
-		}
-	}
-	return false;
 }
 
 fn bool command_to_editor_action(CommandId id, kit::TextAction* out) @private {
@@ -951,27 +895,6 @@ fn bool command_to_editor_action(CommandId id, kit::TextAction* out) @private {
 		case SELECT_ALL: *out = SELECT_ALL; return true;
 		case TRIGGER_COMPLETION: *out = COMPLETE; return true;
 		default: return false;
-	}
-}
-
-fn bool chords_equal(Chord a, Chord b) @private {
-	return a.key == b.key && a.mods.shift == b.mods.shift && a.mods.ctrl == b.mods.ctrl && a.mods.alt == b.mods.alt
-		&& a.mods.cmd == b.mods.cmd;
-}
-
-fn void remove_editor_chord(List{keymap::Binding{kit::TextAction}}* list, Chord target) @private {
-	for (sz i = list.len() - 1; i >= 0; i--) {
-		if (chords_equal((*list)[i].chord, target)) list.remove_at(i);
-	}
-}
-
-fn void remove_editor_action_chord(
-	List{keymap::Binding{kit::TextAction}}* list,
-	Chord target,
-	kit::TextAction action
-) @private {
-	for (sz i = list.len() - 1; i >= 0; i--) {
-		if ((*list)[i].action == action && chords_equal((*list)[i].chord, target)) list.remove_at(i);
 	}
 }
 

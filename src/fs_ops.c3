@@ -410,13 +410,7 @@ fn void sync_workspace_watch(Workspace* self, Cx* cx) @private {
 		self.workspace_watch = (WatchId)0;
 	}
 	if (self.root_dir.len && file::is_dir(self.root_dir)) {
-		// shortcut: qbui gap Handle.watch lacks a Cx.watch sibling, remove when qbui has it
-		self.workspace_watch = self.handle.watch(
-			cx,
-			self.root_dir,
-			&Workspace.workspace_fs_changed,
-			recursive: true
-		) ?? (WatchId)0;
+		self.workspace_watch = cx.watch(self.root_dir, &Workspace.workspace_fs_changed, recursive: true) ?? (WatchId)0;
 	}
 }
 

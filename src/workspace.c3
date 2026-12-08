@@ -404,7 +404,7 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 			self.active = existing;
 			int panel = self.tabs[existing].dock_panel;
 			self.dock.@change(cx ; kit::Dock* d) {
-				if (panel >= 0) d.set_hidden(panel, false);
+				if (panel >= 0) d.activate(panel);
 			};
 			sync_tree_active(self, cx);
 			self.set_status("");
@@ -476,7 +476,7 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 					d.rename(tab.dock_panel, name, tab_parent_hint(self, 0), id: target);
 					d.panels[tab.dock_panel].icon = kit::file_icon(name);
 					d.panels[tab.dock_panel].modified = false;
-					d.set_hidden(tab.dock_panel, false);
+					d.activate(tab.dock_panel);
 				} else {
 					open_tab_in_dock(d, tab);
 				}
@@ -515,7 +515,7 @@ fn void Workspace.select_tab(&self, Cx* cx, usz index) {
 	self.active = (sz)index;
 	int panel = self.tabs[self.active].dock_panel;
 	self.dock.@change(cx ; kit::Dock* d) {
-		if (panel >= 0) d.set_hidden(panel, false);
+		if (panel >= 0) d.activate(panel);
 	};
 	sync_tree_active(self, cx);
 	schedule_git_refresh(self, cx);
@@ -647,7 +647,7 @@ fn void Workspace.request_close_tab(&self, Cx* cx, usz index) {
 		self.active = idx;
 		int panel = self.tabs[idx].dock_panel;
 		self.dock.@change(cx ; kit::Dock* d) {
-			if (panel >= 0) d.set_hidden(panel, false);
+			if (panel >= 0) d.activate(panel);
 		};
 		sync_tree_active(self, cx);
 		self.pending = CLOSE_TAB;
@@ -664,7 +664,7 @@ fn void Workspace.close_active_tab(&self, Cx* cx) {
 		self.request_close_tab(cx, (usz)self.active);
 		return;
 	}
-	self.request_close(cx);
+	cx.request_close();
 }
 
 <* Close the window, or ask first if any open tab has unsaved changes. *>
@@ -676,7 +676,7 @@ fn void Workspace.request_close(&self, Cx* cx) {
 		self.active = dirty;
 		int panel = self.tabs[dirty].dock_panel;
 		self.dock.@change(cx ; kit::Dock* d) {
-			if (panel >= 0) d.set_hidden(panel, false);
+			if (panel >= 0) d.activate(panel);
 		};
 		sync_tree_active(self, cx);
 		self.pending = CLOSE_WINDOW;
@@ -796,11 +796,9 @@ fn void Workspace.show_output(&self, Cx* cx) {
 <* Reset the workspace dock back to `DEFAULT_LAYOUT`. *>
 fn void Workspace.reset_layout(&self, Cx* cx) {
 	if (self.pending != NONE) return;
-	int active_panel = self.active >= 0 ? self.tabs[self.active].dock_panel : -1;
 	self.dock.@change(cx ; kit::Dock* d) {
 		d.load(DEFAULT_LAYOUT)!!;
 		d.pinned_size = { };
-		if (active_panel >= 0) d.set_hidden(active_panel, false);
 	};
 }
 
@@ -816,7 +814,7 @@ fn void Workspace.open_problem(&self, Cx* cx, ProblemClick click) {
 		self.active = idx;
 		int panel = tab.dock_panel;
 		self.dock.@change(cx ; kit::Dock* d) {
-			if (panel >= 0) d.set_hidden(panel, false);
+			if (panel >= 0) d.activate(panel);
 		};
 		sync_tree_active(self, cx);
 		lsp::Diagnostic* d = &tab.syntax.diagnostics[click.diag_index];
@@ -974,7 +972,7 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case CLOSE_OTHER_TABS: self.close_other_tabs(cx);
 		case CLOSE_ALL_TABS: self.close_all_tabs(cx);
 		case COPY_RELATIVE_PATH: self.copy_relative_path(cx);
-		case CLOSE_WINDOW: self.request_close(cx);
+		case CLOSE_WINDOW: cx.request_close();
 		case UNDO: self.edit(cx, kit::TextAction.UNDO);
 		case REDO: self.edit(cx, kit::TextAction.REDO);
 		case CUT: self.edit(cx, kit::TextAction.CUT);
@@ -1685,7 +1683,7 @@ fn void advance_window_close(Workspace* self, Cx* cx) @private {
 		self.pending_tab = self.tabs[next].id;
 		int panel = self.tabs[next].dock_panel;
 		self.dock.@change(cx ; kit::Dock* d) {
-			if (panel >= 0) d.set_hidden(panel, false);
+			if (panel >= 0) d.activate(panel);
 		};
 		sync_tree_active(self, cx);
 		return;
@@ -1724,7 +1722,10 @@ fn void render_title_bar(Workspace* self, Cx* cx, Tab* active, bool active_modif
 	}), .on_maximize = cx.on_click(fn void (Workspace* s, Cx* c) {
 		c.toggle_maximized();
 		c.skip_render();
-	}), .on_close = cx.on_click(&Workspace.request_close), };
+	}), .on_close = cx.on_click(fn void (Workspace* s, Cx* c) {
+		c.request_close();
+		c.skip_render();
+	}), };
 	headless::@title_bar(cx, bar, look) {
 		if (self.root_dir.len) cx.icon(Lucide.FOLDER, { .w = 12, .color = t.muted });
 		cx.text(workspace_label, look.title);
