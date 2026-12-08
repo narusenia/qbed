@@ -124,6 +124,15 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 - Smallest code: `src/git_tasks.c3` (`git_status_task`, `apply_git_status_result`).
 - Workaround in qbed: qbed shows the Git branch in the status bar and per-line diff markers in `kit::Editor`'s gutter.
 
+### kit::CommandPalette binds ctrl+p and ctrl+n, colliding with primary+p and primary+n on Linux and Windows
+
+- Step: 12
+- Tried: Switching an open `kit::CommandPalette` from Commands mode to Quick Open Files mode by pressing `primary+p` (`Quick Open File…`), which is bound in the workspace menu bar.
+- Got: `CommandPalette` (`qbui_kit` `src/headless/command_palette.c3:286-287`) unconditionally binds `cx.on_key("ctrl+n", &CommandPalette.step, 1)` and `cx.on_key("ctrl+p", &CommandPalette.step, -1)`. On macOS `primary` is `cmd` so `primary+p` passes through to the menu bar, but on Linux and Windows `primary+p` is `ctrl+p` and is consumed by the focused palette as "move selection up".
+- Expected: Only bind Emacs `ctrl+n`/`ctrl+p` list navigation on macOS (or make it opt-in / lower priority than menu shortcuts) so `primary+p` and `primary+n` remain usable while the palette is open on Linux and Windows.
+- Smallest code: `qbui_kit` `src/headless/command_palette.c3:286-287` and `test/qbed_test.c3` (`palette_supports_mode_switching_and_select_all_inside_search_input`).
+- Workaround in qbed: `shortcut:` in `test/qbed_test.c3` tests `FILES -> COMMANDS` (`primary+shift+p`) on all OSes and limits the `COMMANDS -> FILES` (`primary+p`) assertion to macOS.
+
 ## Fixed
 
 ### Handle.watch lacks a Cx.watch sibling
