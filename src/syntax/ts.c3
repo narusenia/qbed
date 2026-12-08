@@ -93,6 +93,9 @@ extern fn Point node_end_point(Node self) @cname("ts_node_end_point");
 extern fn bool node_is_null(Node self) @cname("ts_node_is_null");
 extern fn bool node_has_error(Node self) @cname("ts_node_has_error");
 extern fn ZString node_type(Node self) @cname("ts_node_type");
+extern fn uint node_named_child_count(Node self) @cname("ts_node_named_child_count");
+extern fn Node node_named_child(Node self, uint child_index) @cname("ts_node_named_child");
+extern fn Node node_child_by_field_name(Node self, char* name, uint name_length) @cname("ts_node_child_by_field_name");
 
 extern fn Query query_new(
 	Language language,

@@ -227,6 +227,7 @@ fn void Workspace.run_project_search(&self, Cx* cx) {
 <* Open the file for search match `index` and select the matched range in its editor. *>
 fn void Workspace.open_search_match(&self, Cx* cx, usz index) {
 	if (self.pending != NONE || index >= (usz)self.search.matches.len()) return;
+	record_nav_point(self, cx);
 	SearchMatch* m = &self.search.matches[(sz)index];
 	sz target_line = m.line;
 	sz col_byte = m.col_byte;

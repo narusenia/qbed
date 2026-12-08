@@ -88,6 +88,24 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 - Smallest code: `src/main.c3` (`main`) and `src/editor_actions.c3` (`set_tab_width`).
 - Workaround in qbed: `font_family` and `set_tab_stop` apply at startup; live `tab_width` updates `ed.tab_width` and indent actions.
 
+### kit::lsp::LspClient lacks references, rename, codeAction, signatureHelp and stderr forwarding
+
+- Step: 11
+- Tried: Expanding C3 language server UX beyond diagnostics, completion, definition, and hover to include Find References, Rename Symbol, Code Actions (Quick Fix), Signature Help, and surfacing `ccu-lsp` stderr diagnostics in Output.
+- Got: `kit::lsp::LspClient` (`qbui_kit` `src/lsp.c3`) only implements `INITIALIZE`, `COMPLETION`, `DEFINITION`, `HOVER`, and `SHUTDOWN`, and `stderr_drain_main` silently discards all stderr bytes from the language server process.
+- Expected: Request/response support for `textDocument/references`, `textDocument/rename`, `textDocument/codeAction`, and `textDocument/signatureHelp` on `LspClient`, plus forwarding stderr lines as `LspEventKind.STDERR` (and optional `cwd:` / `env:` on `lsp::start`).
+- Smallest code: `qbui_kit` `src/lsp.c3:64-81` (`RequestKind`, `LspEventKind`) and `src/lsp_session.c3`.
+- Workaround in qbed: none (qbed sticks to `kit::lsp`'s implemented requests and adds `Code: Restart Language Server` for recovery).
+
+### kit::Editor.show_hover only renders plain text (no styled runs or Markdown)
+
+- Step: 11
+- Tried: Rendering LSP `textDocument/hover` responses with C3 syntax-colored signatures and Markdown formatting.
+- Got: `Editor.show_hover(String text)` (`qbui_kit` `src/editor.c3:849-864`) renders `self.hover_text` with a single plain `cx.text(...)` call, forcing qbed to strip fenced code blocks into plain text.
+- Expected: Either `show_hover` accepting styled `TextRun[]` (or a hover content callback) so code signatures inside hover cards can be syntax-colored and monospaced.
+- Smallest code: `qbui_kit` `src/editor.c3:849-864` (`hover_popup`) and `src/lsp_session.c3` (`format_hover_plain`).
+- Workaround in qbed: `format_hover_plain` in `src/lsp_session.c3` strips fenced code delimiters to plain text.
+
 ## Fixed
 
 ### No file-watching API in qbui

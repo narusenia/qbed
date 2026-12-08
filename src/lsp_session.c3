@@ -308,6 +308,7 @@ fn void Workspace.next_diagnostic(&self, Cx* cx) {
 		}
 	}
 	if (best < 0) best = 0;
+	record_nav_point(self, cx);
 	lsp::Diagnostic* target = &tab.syntax.diagnostics[best];
 	jump_tab_to_position(self, cx, tab, target.range.start);
 	self.set_status(target.message, is_error: target.severity == ERROR);
@@ -386,8 +387,8 @@ fn void lsp_ensure_started(Workspace* self, Cx* cx, String hint_path = "") @priv
 					.description = string::tformat("ccu-lsp: %s", err),
 					.kind = ERROR,
 					.duration = kit::TOAST_FOREVER,
-					.action = "Output",
-					.on_action = cx.handler(&Workspace.show_output),
+					.action = "Restart",
+					.on_action = cx.handler(&Workspace.restart_lsp),
 				}
 			);
 			return;
@@ -590,8 +591,8 @@ fn void apply_lsp_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 				.description = "ccu-lsp stopped unexpectedly",
 				.kind = ERROR,
 				.duration = kit::TOAST_FOREVER,
-				.action = "Output",
-				.on_action = cx.handler(&Workspace.show_output),
+				.action = "Restart",
+				.on_action = cx.handler(&Workspace.restart_lsp),
 			};
 			if (self.lsp.status_toast) {
 				self.toaster.update(cx, self.lsp.status_toast, exited_toast);
@@ -807,19 +808,7 @@ fn bool completion_matches_pass(String label, String prefix, String lower_prefix
 
 fn void apply_definition_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {
 	if (ev.request_id != self.lsp.definition_req_id) return;
-	if (!ev.locations.len()) {
-		self.set_status("No definition found");
-		self.toaster.show(cx, { .title = "No definition found", .kind = INFO, .duration = qbui::ms(2500) });
-		return;
-	}
-	lsp::Location* loc = &ev.locations[0];
-	@pool() {
-		String target_path = lsp::uri_to_path(tmem, loc.uri);
-		if (!target_path.len) return;
-		if (!self.open_file(cx, target_path)) return;
-		Tab* active = self.active_tab();
-		if (active) jump_tab_to_position(self, cx, active, loc.range.start);
-	};
+	self.handle_definition_locations(cx, ev.locations.array_view());
 }
 
 fn void apply_hover_event(Workspace* self, Cx* cx, lsp::LspEvent* ev) @private {

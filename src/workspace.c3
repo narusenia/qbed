@@ -18,6 +18,8 @@ enum PaletteMode {
 	NONE,
 	COMMANDS, // Cmd/Ctrl+Shift+P: all workspace commands
 	FILES, // Cmd/Ctrl+P: fuzzy search over workspace files
+	SYMBOLS, // Cmd/Ctrl+R: document symbols in active file
+	DEFINITIONS, // multi-location LSP Go to Definition picker
 }
 
 <* One-based line and character column of a caret in the editor. *>
@@ -35,6 +37,10 @@ struct TabSyntax {
 	syntax::SyntaxTree tree;
 	rope::Buffer* buffer;
 	List{lsp::Diagnostic} diagnostics; // owned diagnostics for gutter and text underlines
+	List{syntax::DocumentSymbol} symbols; // cached document symbols for outline and breadcrumbs
+	bool symbols_ready;
+	ulong symbols_revision;
+	syntax::Language symbols_language;
 	bool lsp_opened; // true after textDocument/didOpen was sent to the active server
 	long lsp_version; // monotonic LSP document version
 	bool lsp_dirty; // buffer changed since last didChange
@@ -99,6 +105,9 @@ struct Workspace {
 	PaletteMode palette_mode;
 	List{CommandId} palette_commands; // parallels items shown in COMMANDS mode
 	List{WorkspaceFile} palette_files; // parallels items shown in FILES mode
+	List{syntax::DocumentSymbol} palette_symbols; // parallels items shown in SYMBOLS mode
+	List{lsp::Location} palette_definitions; // parallels items shown in DEFINITIONS mode
+	NavHistory nav; // back/forward cursor navigation history
 	Scroll problems_scroll; // vertical scroll for the Problems panel
 	Scroll output_scroll; // vertical scroll for the Output panel
 	DString output; // workspace activity log shown in the Output panel
@@ -176,6 +185,9 @@ fn entity::Handle{Workspace} create_workspace(
 	ws.tabs.init(mem);
 	ws.palette_commands.init(mem);
 	ws.palette_files.init(mem);
+	ws.palette_symbols.init(mem);
+	ws.palette_definitions.init(mem);
+	ws.nav.init();
 	ws.search.matches.init(mem);
 	ws.output.init(mem);
 	ws.lsp.init(enable_lsp);
@@ -252,6 +264,11 @@ fn void Workspace.free(&self) {
 	self.palette_commands.free();
 	free_workspace_files(&self.palette_files);
 	self.palette_files.free();
+	syntax::free_document_symbols(&self.palette_symbols, mem);
+	self.palette_symbols.free();
+	clear_palette_definitions(&self.palette_definitions);
+	self.palette_definitions.free();
+	self.nav.free();
 	self.output.free();
 	if (self.root_dir.ptr) self.root_dir.free(mem);
 	if (self.status.ptr) self.status.free(mem);
@@ -774,6 +791,7 @@ fn void Workspace.reset_layout(&self, Cx* cx) {
 <* Open and focus the diagnostic clicked in the Problems panel. *>
 fn void Workspace.open_problem(&self, Cx* cx, ProblemClick click) {
 	if (self.pending != NONE) return;
+	record_nav_point(self, cx);
 	if (click.tab_id != 0) {
 		sz idx = find_tab_by_id(self, click.tab_id);
 		if (idx < 0 || !self.tabs[idx].syntax) return;
@@ -884,6 +902,33 @@ fn void Workspace.palette_confirmed(&self, Cx* cx) {
 			String target = self.palette_files[chosen].full_path.tcopy();
 			(void)self.open_file(cx, target);
 		};
+		return;
+	}
+	if (mode == SYMBOLS && chosen < self.palette_symbols.len()) {
+		Tab* tab = self.active_tab();
+		if (tab) {
+			record_nav_point(self, cx);
+			sz off = self.palette_symbols[chosen].start_byte;
+			tab.editor.@change(cx ; kit::Editor* ed) {
+				sz clamped = off <= ed.buffer.text.len() ? off : ed.buffer.text.len();
+				ed.select(clamped, clamped);
+			};
+			cx.focus(tab.editor);
+		}
+		return;
+	}
+	if (mode == DEFINITIONS && chosen < self.palette_definitions.len()) {
+		lsp::Location loc = self.palette_definitions[chosen];
+		@pool() {
+			String target_path = lsp::uri_to_path(tmem, loc.uri);
+			if (target_path.len) {
+				record_nav_point(self, cx);
+				if (self.open_file(cx, target_path)) {
+					Tab* active = self.active_tab();
+					if (active) jump_tab_to_position(self, cx, active, loc.range.start);
+				}
+			}
+		};
 	}
 }
 
@@ -930,10 +975,14 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case FIND_PREV: self.find_prev(cx);
 		case PROJECT_SEARCH: self.open_project_search(cx);
 		case GO_TO_LINE: self.open_go_to_line(cx);
+		case GO_TO_SYMBOL: self.open_symbol_picker(cx);
+		case NAVIGATE_BACK: self.navigate_back(cx);
+		case NAVIGATE_FORWARD: self.navigate_forward(cx);
 		case TRIGGER_COMPLETION: self.trigger_completion(cx);
 		case GO_TO_DEFINITION: self.go_to_definition(cx);
 		case SHOW_HOVER: self.show_hover(cx);
 		case NEXT_DIAGNOSTIC: self.next_diagnostic(cx);
+		case RESTART_LSP: self.restart_lsp(cx);
 		case COMMAND_PALETTE: self.open_command_palette(cx);
 		case NEXT_TAB: self.cycle_tab(cx, 1);
 		case PREV_TAB: self.cycle_tab(cx, -1);
@@ -1366,6 +1415,7 @@ fn Tab finish_tab(
 	state.tree.init(mem, syntax::language_for_path(path));
 	state.tree.parse(self.syntax, text);
 	state.diagnostics.init(mem);
+	state.symbols.init(mem);
 
 	ed.hook_data = state;
 	ed.highlight = &workspace_editor_highlight;
@@ -1390,6 +1440,8 @@ fn void free_tab_syntax(TabSyntax* state) @private {
 	if (!state) return;
 	foreach (&d : state.diagnostics) d.free(mem);
 	state.diagnostics.free();
+	syntax::free_document_symbols(&state.symbols, mem);
+	state.symbols.free();
 	state.tree.free();
 	alloc::free(mem, state);
 }
@@ -1842,6 +1894,7 @@ fn void render_document_pane(Workspace* self, Cx* cx, Theme* t, kit::Dock* dock,
 	if (idx < 0) return render_empty_editor(self, cx, t);
 	Tab* tab = &self.tabs[idx];
 	cx.@div({ .flex = COLUMN, .grow = 1, .bg = t.background }) {
+		render_breadcrumbs_bar(self, cx, t, tab);
 		if (active && tab.id == active.id) render_inline_editor_bar(self, cx, t, tab);
 		cx.@div(
 			{ .flex = COLUMN, .grow = 1 },

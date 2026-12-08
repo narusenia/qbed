@@ -408,6 +408,7 @@ fn void Workspace.submit_go_to_line(&self, Cx* cx) {
 		self.set_status("Enter a line number, e.g. 42 or 42:10", is_error: true);
 		return;
 	}
+	record_nav_point(self, cx);
 	tab.editor.@change(cx ; kit::Editor* ed) {
 		rope::Rope* r = &ed.buffer.text;
 		sz lines = r.line_count();

@@ -41,10 +41,14 @@ enum CommandId : (String key_name) {
 	FIND_PREV { "find_prev" },
 	PROJECT_SEARCH { "project_search" },
 	GO_TO_LINE { "go_to_line" },
+	GO_TO_SYMBOL { "go_to_symbol" },
+	NAVIGATE_BACK { "navigate_back" },
+	NAVIGATE_FORWARD { "navigate_forward" },
 	TRIGGER_COMPLETION { "trigger_completion" },
 	GO_TO_DEFINITION { "go_to_definition" },
 	SHOW_HOVER { "show_hover" },
 	NEXT_DIAGNOSTIC { "next_diagnostic" },
+	RESTART_LSP { "restart_lsp" },
 	COMMAND_PALETTE { "command_palette" },
 	NEXT_TAB { "next_tab" },
 	PREV_TAB { "prev_tab" },
@@ -141,10 +145,14 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 	{ FIND_PREV, EDIT, "Find Previous", "Edit: Find Previous", "primary+shift+g", true, false, false },
 	{ PROJECT_SEARCH, EDIT, "Find in Files…", "Edit: Find in Files…", "primary+shift+f", false, false, false },
 	{ GO_TO_LINE, EDIT, "Go to Line…", "Edit: Go to Line…", "ctrl+g", true, false, false },
+	{ GO_TO_SYMBOL, EDIT, "Go to Symbol…", "Code: Go to Symbol in File…", "primary+r", true, false, false },
+	{ NAVIGATE_BACK, EDIT, "Navigate Back", "Navigate: Back", "ctrl+-", false, false, false },
+	{ NAVIGATE_FORWARD, EDIT, "Navigate Forward", "Navigate: Forward", "ctrl+shift+-", false, false, false },
 	{ TRIGGER_COMPLETION, EDIT, "Trigger Completion", "Code: Trigger Completion", "ctrl+space", true, false, true },
 	{ GO_TO_DEFINITION, EDIT, "Go to Definition", "Code: Go to Definition", "f12", true, false, false },
 	{ SHOW_HOVER, EDIT, "Show Hover", "Code: Show Hover", "primary+k", true, false, false },
 	{ NEXT_DIAGNOSTIC, EDIT, "Next Diagnostic", "Code: Next Diagnostic", "f8", true, false, false },
+	{ RESTART_LSP, EDIT, "Restart Language Server", "Code: Restart Language Server", "", false, false, false },
 	{
 		COMMAND_PALETTE,
 		VIEW,
@@ -206,10 +214,14 @@ fn Icon command_icon(CommandId id) {
 		case FIND_NEXT: return qbui::icon(Lucide.CHEVRON_DOWN);
 		case FIND_PREV: return qbui::icon(Lucide.CHEVRON_UP);
 		case GO_TO_LINE: return qbui::icon(Lucide.HASH);
+		case GO_TO_SYMBOL: return qbui::icon(Lucide.SQUARE_FUNCTION);
+		case NAVIGATE_BACK: return qbui::icon(Lucide.ARROW_LEFT);
+		case NAVIGATE_FORWARD: return qbui::icon(Lucide.ARROW_RIGHT);
 		case TRIGGER_COMPLETION: return qbui::icon(Lucide.LIST);
 		case GO_TO_DEFINITION: return qbui::icon(Lucide.EXTERNAL_LINK);
 		case SHOW_HOVER: return qbui::icon(Lucide.INFO);
 		case NEXT_DIAGNOSTIC: return qbui::icon(Lucide.TRIANGLE_ALERT);
+		case RESTART_LSP: return qbui::icon(Lucide.REFRESH_CW);
 		case COMMAND_PALETTE: return qbui::icon(Lucide.COMMAND);
 		case NEXT_TAB: return qbui::icon(Lucide.CHEVRON_RIGHT);
 		case PREV_TAB: return qbui::icon(Lucide.CHEVRON_LEFT);

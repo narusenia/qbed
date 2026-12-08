@@ -537,6 +537,12 @@ fn void workspace_opens_qbed_repo_and_moves_between_source_files() {
 		WorkspaceHandle ws = @open_workspace(&app, root_dir: target.root_dir);
 		click_tree_item(&app, "src");
 		click_tree_item(&app, "main.c3");
+		if (!find_tree_text(app.root_tree(), "workspace.c3")) {
+			ws.get(&app)!!.tree.@change(&app ; kit::FileTree* ft) {
+				ft.scroll.y = 300;
+			};
+			app.step();
+		}
 		click_tree_item(&app, "workspace.c3");
 
 		test::eq(ws.get(&app)!!.tabs.len(), 2);
