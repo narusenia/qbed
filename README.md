@@ -39,3 +39,7 @@ On Linux, qbui needs Vulkan (`libvulkan1`), X11 and fontconfig at run time.
 - [docs/roadmap.md](docs/roadmap.md): what is done and what comes next
 - [docs/adr/](docs/adr/): decisions
 - [docs/qbui-gaps.md](docs/qbui-gaps.md): what qbed asked of qbui, and what has been fixed
+
+## License
+
+MIT, see [LICENSE](LICENSE).
