@@ -68,6 +68,26 @@ None currently (`jsonrpc.c3` and `lsp_client.c3` moved into `qbui::kit` in qbui 
 - Smallest code: `src/fs_ops.c3` (`sync_workspace_watch`).
 - Workaround in qbed: `shortcut:` `self.handle.watch(cx, ...)` in `src/fs_ops.c3`.
 
+### kit::Editor has no whitespace/tab glyph rendering or hard-tab mode
+
+- Step: 10
+- Tried: Visualizing tab characters (`\t`), trailing spaces, and indentation guides in `kit::Editor`, and letting users configure hard-tab (`\t`) insertion vs spaces (e.g. for C3 / `c3fmt`).
+- Got: `Editor.render` (`qbui_kit` `src/editor.c3:1038-1057`) only draws each line via `cx.styled_text(layout.text, runs, line)`, where `TextRun` can tint backgrounds or draw underlines on bytes but cannot draw faint `→` arrows for `\t`, `·` dots for spaces, or vertical indent guide lines. In addition, `Editor.act(TAB)` (`src/editor.c3:343-349`) always inserts `self.tab_width` spaces with no `bool insert_spaces` option to insert `\t`, and `Editor` has no built-in auto-indent on `NEWLINE` or matching-bracket highlight.
+- Expected:
+  1. A `show_whitespace` / `render_whitespace` mode (`NONE`, `SELECTION`, `BOUNDARY`, `ALL`) and optional indent guides on `kit::Editor` rendering faint `→` glyphs for `\t` and `·` dots for spaces.
+  2. `bool insert_spaces` on `kit::Editor` so pressing `Tab` inserts `\t` when false (and auto-indent on `NEWLINE` + optional bracket-pair highlight).
+- Smallest code: `src/editor_actions.c3` (`overlay_whitespace_runs`).
+- Workaround in qbed: `shortcut:` `overlay_whitespace_runs` tints `\t` (with a muted background + accent underline), trailing whitespace (amber background), and spaces via `TextRun`.
+
+### Cx lacks set_tab_stop and add_system_font wrappers for live settings reload
+
+- Step: 10
+- Tried: Updating the monospace font's visual tab stop width (`tab_width`) and reloading a newly configured `font_family` live inside `Workspace.reload_settings(Cx* cx)` when `settings.json` changes.
+- Got: `App.set_tab_stop(FontId, float)` and `App.add_system_font(String)` exist on `App` (`qbui_core` `src/text.c3:137, 155`), but `Cx` exposes neither, so handlers can only apply `font_family` and `set_tab_stop` at startup in `main.c3` without touching `cx.app`.
+- Expected: `Cx.set_tab_stop(FontId id, float spaces)` and `Cx.add_system_font(String name, float weight = 400)` forwarding to `self.app`.
+- Smallest code: `src/main.c3` (`main`) and `src/editor_actions.c3` (`set_tab_width`).
+- Workaround in qbed: `font_family` and `set_tab_stop` apply at startup; live `tab_width` updates `ed.tab_width` and indent actions.
+
 ## Fixed
 
 ### No file-watching API in qbui

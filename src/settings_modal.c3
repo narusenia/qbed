@@ -173,6 +173,98 @@ fn void render_settings_appearance_tab(Workspace* self, Cx* cx, Theme* t) @priva
 			kit::toggle_switch(cx, "", self.wrap, cx.on_click(&Workspace.toggle_wrap));
 		};
 
+		if (self.settings) {
+			EditorConfig* cfg = &self.settings.editor;
+			cx.@div({ .flex = ROW, .align = CENTER, .justify = SPACE_BETWEEN, .gap = t.space * 3 }) {
+				cx.@div({ .flex = COLUMN, .gap = t.space / 2 }) {
+					cx.text("Code Font Size", { .color = t.text });
+					cx.text(
+						"Adjust code editor font size (Cmd/Ctrl +/-/0).",
+						{ .color = t.muted, .font_size = t.font_size.sm }
+					);
+				};
+				cx.@div({ .flex = ROW, .align = CENTER, .gap = t.space }) {
+					render_mode_pill(cx, t, "−", false, cx.on_click(&Workspace.zoom_editor, -1f));
+					cx.textf(
+						"%.0fpx",
+						cfg.font_size,
+						style: { .color = t.text, .font_size = t.font_size.sm, .nowrap = true }
+					);
+					render_mode_pill(cx, t, "+", false, cx.on_click(&Workspace.zoom_editor, 1f));
+				};
+			};
+
+			cx.@div({ .flex = ROW, .align = CENTER, .justify = SPACE_BETWEEN, .gap = t.space * 3 }) {
+				cx.@div({ .flex = COLUMN, .gap = t.space / 2 }) {
+					cx.text("Show Whitespace", { .color = t.text });
+					cx.text(
+						"Highlight tab characters, trailing spaces, or all spaces.",
+						{ .color = t.muted, .font_size = t.font_size.sm }
+					);
+				};
+				cx.@div({ .flex = ROW, .gap = t.space }) {
+					render_mode_pill(
+						cx,
+						t,
+						"Off",
+						cfg.show_whitespace == NONE,
+						cx.on_click(&Workspace.set_whitespace_mode, WhitespaceMode.NONE)
+					);
+					render_mode_pill(
+						cx,
+						t,
+						"Tabs",
+						cfg.show_whitespace == TABS,
+						cx.on_click(&Workspace.set_whitespace_mode, WhitespaceMode.TABS)
+					);
+					render_mode_pill(
+						cx,
+						t,
+						"All",
+						cfg.show_whitespace == ALL,
+						cx.on_click(&Workspace.set_whitespace_mode, WhitespaceMode.ALL)
+					);
+				};
+			};
+
+			cx.@div({ .flex = ROW, .align = CENTER, .justify = SPACE_BETWEEN, .gap = t.space * 3 }) {
+				cx.@div({ .flex = COLUMN, .gap = t.space / 2 }) {
+					cx.text("Tab Width", { .color = t.text });
+					cx.text(
+						"Visual tab stop width and indent step.",
+						{ .color = t.muted, .font_size = t.font_size.sm }
+					);
+				};
+				cx.@div({ .flex = ROW, .gap = t.space }) {
+					render_mode_pill(cx, t, "2", cfg.tab_width == 2, cx.on_click(&Workspace.set_tab_width, (sz)2));
+					render_mode_pill(cx, t, "4", cfg.tab_width == 4, cx.on_click(&Workspace.set_tab_width, (sz)4));
+					render_mode_pill(cx, t, "8", cfg.tab_width == 8, cx.on_click(&Workspace.set_tab_width, (sz)8));
+				};
+			};
+
+			cx.@div({ .flex = ROW, .align = CENTER, .justify = SPACE_BETWEEN, .gap = t.space * 3 }) {
+				cx.@div({ .flex = COLUMN, .gap = t.space / 2 }) {
+					cx.text("Insert Spaces on Indent", { .color = t.text });
+					cx.text(
+						"Use spaces instead of tab characters for line indent actions.",
+						{ .color = t.muted, .font_size = t.font_size.sm }
+					);
+				};
+				kit::toggle_switch(cx, "", cfg.insert_spaces, cx.on_click(&Workspace.toggle_insert_spaces));
+			};
+
+			cx.@div({ .flex = ROW, .align = CENTER, .justify = SPACE_BETWEEN, .gap = t.space * 3 }) {
+				cx.@div({ .flex = COLUMN, .gap = t.space / 2 }) {
+					cx.text("Format on Save", { .color = t.text });
+					cx.text(
+						"Run c3fmt automatically when saving C3 files.",
+						{ .color = t.muted, .font_size = t.font_size.sm }
+					);
+				};
+				kit::toggle_switch(cx, "", cfg.format_on_save, cx.on_click(&Workspace.toggle_format_on_save));
+			};
+		}
+
 		cx.box({ .h = 1, .bg = t.border });
 
 		cx.@div({ .flex = COLUMN, .gap = t.space * 2 }) {
@@ -210,6 +302,21 @@ fn void render_settings_appearance_tab(Workspace* self, Cx* cx, Theme* t) @priva
 }
 
 fn void render_settings_keymap_tab(Workspace* self, Cx* cx, Theme* t) @private {
+	String filter = self.settings_keymap_filter.get(cx)!!.text().trim().to_lower_tcopy();
+	cx.@div(
+		{
+			.flex = ROW,
+			.align = CENTER,
+			.gap = t.space * 2,
+			.px = t.space * 4,
+			.py = t.space * 2,
+			.bg = t.surface,
+		}
+	) {
+		cx.icon(Lucide.SEARCH, { .w = 13, .color = t.muted });
+		cx.view(self.settings_keymap_filter);
+	};
+	cx.box({ .h = 1, .bg = t.border });
 	Style scroll_box = {
 		.flex = COLUMN,
 		.grow = 1,
@@ -218,8 +325,16 @@ fn void render_settings_keymap_tab(Workspace* self, Cx* cx, Theme* t) @private {
 		.scroll_bar = { .width = 4, .color = t.muted.alpha(56), .mode = AUTO_HIDE },
 	};
 	cx.@div(scroll_box) {
+		sz shown = 0;
 		foreach (spec : WORKSPACE_COMMANDS) {
 			String chord = self.settings.command_keys(spec.id);
+			if (filter.len) {
+				bool match_label = spec.palette_label.to_lower_tcopy().contains(filter);
+				bool match_key = spec.id.key_name.to_lower_tcopy().contains(filter);
+				bool match_chord = chord.len && chord.to_lower_tcopy().contains(filter);
+				if (!match_label && !match_key && !match_chord) continue;
+			}
+			shown++;
 			cx.@div(
 				{
 					.flex = ROW,
@@ -256,7 +371,49 @@ fn void render_settings_keymap_tab(Workspace* self, Cx* cx, Theme* t) @private {
 				};
 			};
 		}
+		if (self.settings && self.settings.keymap.editor_overrides.len()) {
+			cx.text(
+				"Editor Key Overrides (keymap.json)",
+				{
+					.px = t.space * 4,
+					.pt = t.space * 3,
+					.pb = t.space,
+					.color = t.muted,
+					.font_size = t.font_size.sm,
+				}
+			);
+			foreach (ov : self.settings.keymap.editor_overrides) {
+				String action_name = ov.unbind ? "(unbound)" : editor_action_name(ov.action);
+				if (filter.len && !action_name.to_lower_tcopy().contains(filter)) continue;
+				shown++;
+				cx.@div(
+					{
+						.flex = ROW,
+						.align = CENTER,
+						.justify = SPACE_BETWEEN,
+						.px = t.space * 4,
+						.py = t.space,
+					}
+				) {
+					cx.text(action_name, { .color = t.text, .font_size = t.font_size.sm + 1 });
+					cx.text(ov.unbind ? "unbound" : "custom", { .color = t.muted, .font_size = t.font_size.sm });
+				};
+			}
+		}
+		if (!shown) {
+			cx.text(
+				"No matching key bindings.",
+				{ .px = t.space * 4, .py = t.space * 2, .color = t.muted, .font_size = t.font_size.sm }
+			);
+		}
 	};
+}
+
+fn String editor_action_name(kit::TextAction action) @private {
+	foreach (entry : EDITOR_ACTION_NAMES) {
+		if (entry.action == action) return entry.name;
+	}
+	return "action";
 }
 
 fn void render_settings_files_tab(Workspace* self, Cx* cx, Theme* t) @private {
@@ -279,6 +436,14 @@ fn void render_settings_files_tab(Workspace* self, Cx* cx, Theme* t) @private {
 				}
 			);
 		};
+		render_settings_file_row(
+			self,
+			cx,
+			t,
+			SETTINGS_FILE_NAME,
+			"Font, font size, tab width, wrap, whitespace and format-on-save (JSONC)",
+			dir
+		);
 		render_settings_file_row(
 			self,
 			cx,
@@ -358,14 +523,21 @@ fn void render_settings_footer(Workspace* self, Cx* cx, Theme* t) @private {
 		cx.@div({ .flex = ROW, .gap = t.space * 2 }) {
 			kit::button(
 				cx,
-				"Open themes.json",
+				"settings.json",
+				cx.on_click(&Workspace.open_settings_file_from_modal, SETTINGS_FILE_NAME),
+				GHOST,
+				icon: qbui::icon(Lucide.FILE_BRACES)
+			);
+			kit::button(
+				cx,
+				"themes.json",
 				cx.on_click(&Workspace.open_settings_file_from_modal, THEMES_FILE_NAME),
 				GHOST,
 				icon: qbui::icon(Lucide.FILE_BRACES)
 			);
 			kit::button(
 				cx,
-				"Open keymap.json",
+				"keymap.json",
 				cx.on_click(&Workspace.open_settings_file_from_modal, KEYMAP_FILE_NAME),
 				GHOST,
 				icon: qbui::icon(Lucide.KEY)

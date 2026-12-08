@@ -2,11 +2,56 @@
 module qbed;
 import qbed::logging, qbed::syntax, qbui, qbui::keymap, qbui::kit, std::collections::list, std::collections::object, std::encoding::json, std::io::file, std::io::path, std::os::env, std::time;
 
+<* File name of the general editor settings file inside qbed's config folder. *>
+const String SETTINGS_FILE_NAME = "settings.json";
+
 <* File name of the theme settings file inside qbed's config folder. *>
 const String THEMES_FILE_NAME = "themes.json";
 
 <* File name of the keymap settings file inside qbed's config folder. *>
 const String KEYMAP_FILE_NAME = "keymap.json";
+
+<* Default maximum file size in MiB opened without warning. *>
+const long DEFAULT_MAX_FILE_MB = 10;
+
+<* How invisible whitespace characters are visualized in code editors. *>
+enum WhitespaceMode : (String key_name, String label) {
+	NONE { "none", "Off" },
+	TABS { "tabs", "Tabs & Trailing" },
+	ALL { "all", "All" },
+}
+
+<* General editor settings loaded from `settings.json` over C3 defaults. *>
+struct EditorConfig {
+	String font_family; // heap-owned preferred monospace font family; empty = built-in MONOSPACE_FONTS
+	float font_size; // code font size in logical pixels (8..36)
+	float line_height; // line height multiplier (1.0..3.0)
+	sz tab_width; // tab stop and indent width in spaces (1..16)
+	bool insert_spaces; // true = indent actions insert spaces; false = insert `\t`
+	bool wrap; // soft-wrap long lines to editor width
+	WhitespaceMode show_whitespace; // highlight tabs, trailing spaces, or all spaces
+	bool format_on_save; // run `c3fmt` on C3 files when saving
+	long max_file_mb; // warn/refuse opening files larger than this limit (1..100 MiB)
+}
+
+<* Return default C3 `EditorConfig` values (with no heap allocations). *>
+fn EditorConfig default_editor_config(
+) => {
+	.font_size = EDITOR_FONT_SIZE,
+	.line_height = EDITOR_LINE_HEIGHT,
+	.tab_width = 4,
+	.insert_spaces = false,
+	.wrap = true,
+	.show_whitespace = NONE,
+	.format_on_save = false,
+	.max_file_mb = DEFAULT_MAX_FILE_MB,
+};
+
+<* Free any heap strings owned by `self` and reset to defaults. *>
+fn void EditorConfig.free(&self) {
+	if (self.font_family.ptr) self.font_family.free(mem);
+	*self = default_editor_config();
+}
 
 <* Maximum size in bytes read for a single settings file. *>
 const long MAX_SETTINGS_FILE_BYTES = 1 << 20;
@@ -46,8 +91,10 @@ struct Settings {
 	Theme dark_theme;
 	syntax::SyntaxPalette light_syntax;
 	syntax::SyntaxPalette dark_syntax;
+	EditorConfig editor;
 	KeymapSettings keymap;
 	List{keymap::Binding{kit::TextAction}} default_editor_keys;
+	FileStamp settings_stamp;
 	FileStamp themes_stamp;
 	FileStamp keymap_stamp;
 }
@@ -189,6 +236,7 @@ fn void Settings.init(&self, String config_dir = "") {
 		.dark_theme = DARK_THEME,
 		.light_syntax = LIGHT_SYNTAX,
 		.dark_syntax = DARK_SYNTAX,
+		.editor = default_editor_config(),
 	};
 	self.theme_preset = "default".copy(mem);
 	if (config_dir.len) self.config_dir = config_dir.copy(mem);
@@ -203,6 +251,7 @@ fn void Settings.init(&self, String config_dir = "") {
 fn void Settings.free(&self) {
 	if (self.config_dir.ptr) self.config_dir.free(mem);
 	if (self.theme_preset.ptr) self.theme_preset.free(mem);
+	self.editor.free();
 	self.keymap.free();
 	self.default_editor_keys.free();
 	*self = { };
@@ -246,6 +295,9 @@ fn syntax::SyntaxPalette Settings.syntax_palette(&self, Theme* t) => t.dark ? se
  command rebindings and user `"editor"` overrides.
 *>
 fn void Settings.apply_to_editor(&self, kit::Editor* ed) {
+	ed.font_size = self.editor.font_size;
+	ed.tab_width = self.editor.tab_width;
+	ed.wrap = self.editor.wrap;
 	ed.keymap.bindings.clear();
 	foreach (b : self.default_editor_keys) ed.keymap.bindings.push(b);
 
@@ -290,11 +342,25 @@ fn bool Settings.reload(&self, List{String}* warnings) {
 	self.dark_theme = DARK_THEME;
 	self.light_syntax = LIGHT_SYNTAX;
 	self.dark_syntax = DARK_SYNTAX;
+	self.editor.free();
 	self.keymap.reset_defaults();
 	if (!self.config_dir.len) return true;
 
 	bool ok = true;
 	@pool() {
+		sz before_settings_warnings = warnings.len();
+		String? settings_path = settings_file_path(tmem, SETTINGS_FILE_NAME, self.config_dir);
+		if (try settings_path) {
+			String data;
+			bool exists = read_settings_file(settings_path, SETTINGS_FILE_NAME, &self.settings_stamp, &data, warnings);
+			if (exists && !load_settings_json(data, &self.editor, warnings)) {
+				ok = false;
+			} else if (warnings.len() > before_settings_warnings) {
+				ok = false;
+			}
+		}
+
+		sz before_themes_warnings = warnings.len();
 		String? themes_path = settings_file_path(tmem, THEMES_FILE_NAME, self.config_dir);
 		if (try themes_path) {
 			String data;
@@ -309,7 +375,7 @@ fn bool Settings.reload(&self, List{String}* warnings) {
 				&self.theme_preset
 			)) {
 				ok = false;
-			} else if (!exists && warnings.len() > 0) {
+			} else if (warnings.len() > before_themes_warnings) {
 				ok = false;
 			}
 		}
@@ -329,10 +395,13 @@ fn bool Settings.reload(&self, List{String}* warnings) {
 	return ok;
 }
 
-<* Check whether `themes.json` or `keymap.json` in `self.config_dir` has been created, removed or modified on disk. *>
+<* Check whether `settings.json`, `themes.json` or `keymap.json` in `self.config_dir` changed on disk. *>
 fn bool Settings.has_disk_changes(&self) {
 	if (!self.config_dir.len) return false;
 	@pool() {
+		if (try sp = settings_file_path(tmem, SETTINGS_FILE_NAME, self.config_dir)) {
+			if (!stamps_equal(self.settings_stamp, probe_file_stamp(sp))) return true;
+		}
 		if (try tp = settings_file_path(tmem, THEMES_FILE_NAME, self.config_dir)) {
 			if (!stamps_equal(self.themes_stamp, probe_file_stamp(tp))) return true;
 		}
@@ -341,6 +410,126 @@ fn bool Settings.has_disk_changes(&self) {
 		}
 	};
 	return false;
+}
+
+<*
+ Parse `settings.json` content (JSONC) over C3 defaults into `out`. Appends heap-owned warnings to `warnings` and
+ returns false when any error or warning occurred.
+*>
+fn bool load_settings_json(String text, EditorConfig* out, List{String}* warnings) {
+	out.free();
+	sz start_warnings = warnings.len();
+	@pool() {
+		Object*? root = json::tparse(text, JSONC);
+		if (catch err = root) {
+			push_warning(warnings, "%s: invalid JSON (%s)", SETTINGS_FILE_NAME, err);
+			return false;
+		}
+		if (!root.is_map()) {
+			push_warning(warnings, "%s: root value must be a JSON object", SETTINGS_FILE_NAME);
+			return false;
+		}
+		root.@each_entry(; String key, Object* val) {
+			switch (key) {
+				case "font_family":
+					if (val.is_string()) {
+						replace_string(&out.font_family, val.s.trim());
+					} else {
+						push_warning(warnings, "%s: \"font_family\" must be a string", SETTINGS_FILE_NAME);
+					}
+				case "font_size":
+					read_settings_float(key, val, &out.font_size, MIN_EDITOR_FONT_SIZE, MAX_EDITOR_FONT_SIZE, warnings);
+				case "line_height":
+					read_settings_float(key, val, &out.line_height, 1.0f, 3.0f, warnings);
+				case "tab_width":
+					if (val.is_int() && val.i >= 1 && val.i <= 16) {
+						out.tab_width = (sz)val.i;
+					} else {
+						push_warning(warnings, "%s: \"tab_width\" must be an integer (1..16)", SETTINGS_FILE_NAME);
+					}
+				case "insert_spaces":
+					read_settings_bool(key, val, &out.insert_spaces, warnings);
+				case "wrap":
+					read_settings_bool(key, val, &out.wrap, warnings);
+				case "format_on_save":
+					read_settings_bool(key, val, &out.format_on_save, warnings);
+				case "max_file_mb":
+					if (val.is_int() && val.i >= 1 && val.i <= 100) {
+						out.max_file_mb = (long)val.i;
+					} else {
+						push_warning(warnings, "%s: \"max_file_mb\" must be an integer (1..100)", SETTINGS_FILE_NAME);
+					}
+				case "show_whitespace":
+					if (!val.is_string()) {
+						push_warning(
+							warnings,
+							"%s: \"show_whitespace\" must be \"none\", \"tabs\" or \"all\"",
+							SETTINGS_FILE_NAME
+						);
+					} else if (try mode = WhitespaceMode::lookup_field(key_name, val.s.trim().to_lower_tcopy())) {
+						out.show_whitespace = mode;
+					} else {
+						push_warning(warnings, "%s: unknown show_whitespace \"%s\"", SETTINGS_FILE_NAME, val.s);
+					}
+				default:
+					push_warning(warnings, "%s: unknown key \"%s\"", SETTINGS_FILE_NAME, key);
+			}
+		};
+	};
+	return warnings.len() == start_warnings;
+}
+
+<* Format `cfg` as a readable `settings.json` template in `allocator`. *>
+fn String format_default_settings_json(Allocator allocator, EditorConfig* cfg) {
+	DString out;
+	out.init(allocator);
+	out.append("{\n");
+	out.append("  \"font_family\": ");
+	append_json_escaped(&out, cfg.font_family);
+	out.appendf(",\n  \"font_size\": %.0f,\n", cfg.font_size);
+	out.appendf("  \"line_height\": %.2f,\n", cfg.line_height);
+	out.appendf("  \"tab_width\": %d,\n", cfg.tab_width);
+	out.appendf("  \"insert_spaces\": %s,\n", cfg.insert_spaces ? "true" : "false");
+	out.appendf("  \"wrap\": %s,\n", cfg.wrap ? "true" : "false");
+	out.appendf("  \"show_whitespace\": \"%s\",\n", cfg.show_whitespace.key_name);
+	out.appendf("  \"format_on_save\": %s,\n", cfg.format_on_save ? "true" : "false");
+	out.appendf("  \"max_file_mb\": %d\n", cfg.max_file_mb);
+	out.append("}\n");
+	String copy = out.str_view().copy(allocator);
+	out.free();
+	return copy;
+}
+
+fn void read_settings_float(
+	String field,
+	Object* val,
+	float* out,
+	float min_v,
+	float max_v,
+	List{String}* warnings
+) @private {
+	double v = 0;
+	if (val.is_int()) {
+		v = (double)val.i;
+	} else if (val.is_float()) {
+		v = val.f;
+	} else {
+		push_warning(warnings, "%s: \"%s\" must be a number", SETTINGS_FILE_NAME, field);
+		return;
+	}
+	if (v < (double)min_v || v > (double)max_v) {
+		push_warning(warnings, "%s: \"%s\" out of range (%.0f..%.0f)", SETTINGS_FILE_NAME, field, min_v, max_v);
+		return;
+	}
+	*out = (float)v;
+}
+
+fn void read_settings_bool(String field, Object* val, bool* out, List{String}* warnings) @private {
+	if (val.is_bool()) {
+		*out = val.b;
+	} else {
+		push_warning(warnings, "%s: \"%s\" must be a boolean", SETTINGS_FILE_NAME, field);
+	}
 }
 
 <*

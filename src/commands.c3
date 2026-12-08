@@ -27,6 +27,14 @@ enum CommandId : (String key_name) {
 	COPY { "copy" },
 	PASTE { "paste" },
 	SELECT_ALL { "select_all" },
+	TOGGLE_COMMENT { "toggle_comment" },
+	MOVE_LINE_UP { "move_line_up" },
+	MOVE_LINE_DOWN { "move_line_down" },
+	DUPLICATE_LINE { "duplicate_line" },
+	SELECT_NEXT_OCCURRENCE { "select_next_occurrence" },
+	INDENT_LINES { "indent_lines" },
+	OUTDENT_LINES { "outdent_lines" },
+	TRIM_TRAILING_WHITESPACE { "trim_trailing_whitespace" },
 	FIND { "find" },
 	REPLACE { "replace" },
 	FIND_NEXT { "find_next" },
@@ -46,10 +54,15 @@ enum CommandId : (String key_name) {
 	TOGGLE_OUTPUT { "toggle_output" },
 	RESET_LAYOUT { "reset_layout" },
 	TOGGLE_WRAP { "toggle_wrap" },
+	TOGGLE_WHITESPACE { "toggle_whitespace" },
+	ZOOM_IN { "zoom_in" },
+	ZOOM_OUT { "zoom_out" },
+	ZOOM_RESET { "zoom_reset" },
 	DARK_THEME { "dark_theme" },
 	LIGHT_THEME { "light_theme" },
 	FOLLOW_SYSTEM_THEME { "follow_system_theme" },
 	OPEN_SETTINGS { "open_settings" },
+	OPEN_SETTINGS_FILE { "open_settings_file" },
 	OPEN_THEMES { "open_themes" },
 	OPEN_KEYMAP { "open_keymap" },
 	RELOAD_SETTINGS { "reload_settings" },
@@ -96,6 +109,32 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 	{ COPY, EDIT, "Copy", "Edit: Copy", "primary+c", true, true, false },
 	{ PASTE, EDIT, "Paste", "Edit: Paste", "primary+v", true, true, false },
 	{ SELECT_ALL, EDIT, "Select All", "Edit: Select All", "primary+a", true, true, false },
+	{ TOGGLE_COMMENT, EDIT, "Toggle Line Comment", "Edit: Toggle Line Comment", "primary+/", true, false, true },
+	{ MOVE_LINE_UP, EDIT, "Move Line Up", "Edit: Move Line Up", "alt+up", true, false, false },
+	{ MOVE_LINE_DOWN, EDIT, "Move Line Down", "Edit: Move Line Down", "alt+down", true, false, false },
+	{ DUPLICATE_LINE, EDIT, "Duplicate Line", "Edit: Duplicate Line", "primary+shift+d", true, false, false },
+	{
+		SELECT_NEXT_OCCURRENCE,
+		EDIT,
+		"Select Next Occurrence",
+		"Edit: Select Next Occurrence",
+		"primary+d",
+		true,
+		false,
+		false
+	},
+	{ INDENT_LINES, EDIT, "Indent Lines", "Edit: Indent Lines", "primary+]", true, false, false },
+	{ OUTDENT_LINES, EDIT, "Outdent Lines", "Edit: Outdent Lines", "primary+[", true, false, false },
+	{
+		TRIM_TRAILING_WHITESPACE,
+		EDIT,
+		"Trim Trailing Whitespace",
+		"Edit: Trim Trailing Whitespace",
+		"",
+		true,
+		false,
+		false
+	},
 	{ FIND, EDIT, "Find…", "Edit: Find…", "primary+f", true, false, true },
 	{ REPLACE, EDIT, "Replace…", "Edit: Find & Replace…", "primary+alt+f", true, false, false },
 	{ FIND_NEXT, EDIT, "Find Next", "Edit: Find Next", "primary+g", true, false, false },
@@ -124,10 +163,15 @@ const CommandSpec[*] WORKSPACE_COMMANDS = {
 	{ TOGGLE_OUTPUT, VIEW, "Output", "View: Toggle Output", "primary+shift+j", false, false, false },
 	{ RESET_LAYOUT, VIEW, "Reset Layout", "View: Reset Layout", "", false, false, false },
 	{ TOGGLE_WRAP, VIEW, "Wrap Lines", "View: Toggle Wrap Lines", "", false, false, true },
+	{ TOGGLE_WHITESPACE, VIEW, "Show Whitespace", "View: Cycle Show Whitespace", "", false, false, false },
+	{ ZOOM_IN, VIEW, "Zoom In", "View: Zoom In", "primary+=", false, false, true },
+	{ ZOOM_OUT, VIEW, "Zoom Out", "View: Zoom Out", "primary+-", false, false, false },
+	{ ZOOM_RESET, VIEW, "Reset Zoom", "View: Reset Zoom", "primary+0", false, false, false },
 	{ DARK_THEME, VIEW, "Dark Theme", "View: Dark Theme", "", false, false, true },
 	{ LIGHT_THEME, VIEW, "Light Theme", "View: Light Theme", "", false, false, false },
 	{ FOLLOW_SYSTEM_THEME, VIEW, "Follow System Theme", "View: Follow System Theme", "", false, false, false },
 	{ OPEN_SETTINGS, VIEW, "Settings…", "Settings: Open Settings…", "primary+,", false, false, true },
+	{ OPEN_SETTINGS_FILE, VIEW, "Open Settings File", "Settings: Open Settings File", "", false, false, false },
 	{ OPEN_THEMES, VIEW, "Open Themes File", "Settings: Open Themes File", "", false, false, false },
 	{ OPEN_KEYMAP, VIEW, "Open Keymap File", "Settings: Open Keymap File", "", false, false, false },
 	{ RELOAD_SETTINGS, VIEW, "Reload Settings", "Settings: Reload Settings", "", false, false, false },
@@ -173,10 +217,15 @@ fn Icon command_icon(CommandId id) {
 		case TOGGLE_PROBLEMS: return qbui::icon(Lucide.TRIANGLE_ALERT);
 		case TOGGLE_OUTPUT: return qbui::icon(Lucide.TERMINAL);
 		case RESET_LAYOUT: return qbui::icon(Lucide.REFRESH_CW);
+		case TOGGLE_WHITESPACE: return qbui::icon(Lucide.EYE);
+		case ZOOM_IN: return qbui::icon(Lucide.PLUS);
+		case ZOOM_OUT: return qbui::icon(Lucide.MINUS);
+		case ZOOM_RESET: return qbui::icon(Lucide.REFRESH_CW);
 		case DARK_THEME: return qbui::icon(Lucide.MOON);
 		case LIGHT_THEME: return qbui::icon(Lucide.SUN);
 		case FOLLOW_SYSTEM_THEME: return qbui::icon(Lucide.SETTINGS);
 		case OPEN_SETTINGS: return qbui::icon(Lucide.SETTINGS);
+		case OPEN_SETTINGS_FILE:
 		case OPEN_THEMES: return qbui::icon(Lucide.FILE_BRACES);
 		case OPEN_KEYMAP: return qbui::icon(Lucide.KEY);
 		case RELOAD_SETTINGS: return qbui::icon(Lucide.REFRESH_CW);

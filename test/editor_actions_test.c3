@@ -1,0 +1,274 @@
+module qbed_actions_test;
+import qbed, qbui, qbui::entity, qbui::kit, std::collections::list, std::io::file, std::io::path, std::time;
+
+alias WorkspaceHandle = entity::Handle{qbed::Workspace};
+
+const String[*] ACTIONS_TEST_FONTS = {
+	"Menlo",
+	"Helvetica",
+	"DejaVu Sans Mono",
+	"DejaVu Sans",
+	"Consolas",
+	"Segoe UI",
+};
+
+macro WorkspaceHandle @open_actions_ws(
+	App* app,
+	String path = "",
+	String text = "",
+	String root_dir = "",
+	String config_dir = ""
+) {
+	app.init(mem);
+	app.set_theme(qbed::DARK_THEME, (Duration)0);
+	foreach (name : ACTIONS_TEST_FONTS) {
+		if (@ok(app.load_system_font(name))) break;
+	}
+	WorkspaceHandle ws = qbed::create_workspace(
+		app,
+		path: path,
+		text: text,
+		root_dir: root_dir,
+		enable_lsp: false,
+		config_dir: config_dir
+	);
+	app.set_root(ws);
+	entity::Handle{kit::Editor} ed = ws.get(app)!!.active_editor();
+	if (ed.generation) app.focus(ed);
+	app.step(1000, 640);
+	return ws;
+}
+
+fn bool has_tab_highlight_at(TextRun[] runs, sz offset) {
+	foreach (r : runs) {
+		if (offset >= r.start && offset < r.end && r.background.a > 0 && r.underline) return true;
+	}
+	return false;
+}
+
+fn bool has_bg_at(TextRun[] runs, sz offset) {
+	foreach (r : runs) {
+		if (offset >= r.start && offset < r.end && r.background.a > 0) return true;
+	}
+	return false;
+}
+
+module qbed_actions_test @test;
+import qbed, qbui, qbui::entity, qbui::kit, std::collections::list, std::io::file, std::io::path;
+
+fn void whitespace_overlay_highlights_tabs_trailing_spaces_and_all_spaces() {
+	qbed::Settings settings;
+	settings.init();
+	defer settings.free();
+	Theme dark = qbed::DARK_THEME;
+	String line = "\tint x = 1;  ";
+
+	@pool() {
+		// Off mode produces no whitespace runs.
+		List{TextRun} none_runs;
+		none_runs.tinit();
+		qbed::overlay_whitespace_runs(&settings, &dark, line, &none_runs);
+		test::eq(none_runs.len(), 0);
+
+		// Tabs & Trailing mode highlights the leading tab (with underline) and trailing spaces, not inner spaces.
+		settings.editor.show_whitespace = TABS;
+		List{TextRun} tab_runs;
+		tab_runs.tinit();
+		qbed::overlay_whitespace_runs(&settings, &dark, line, &tab_runs);
+		test::@check(qbed_actions_test::has_tab_highlight_at(tab_runs.array_view(), 0));
+		test::@check(!qbed_actions_test::has_bg_at(tab_runs.array_view(), 4));
+		test::@check(qbed_actions_test::has_bg_at(tab_runs.array_view(), line.len - 1));
+
+		// All mode also tints internal spaces.
+		settings.editor.show_whitespace = ALL;
+		List{TextRun} all_runs;
+		all_runs.tinit();
+		qbed::overlay_whitespace_runs(&settings, &dark, line, &all_runs);
+		test::@check(qbed_actions_test::has_tab_highlight_at(all_runs.array_view(), 0));
+		test::@check(qbed_actions_test::has_bg_at(all_runs.array_view(), 4));
+		test::@check(qbed_actions_test::has_bg_at(all_runs.array_view(), line.len - 1));
+	};
+}
+
+fn void code_editing_actions_comment_move_duplicate_indent_multicaret_and_trim() {
+	App app;
+	defer app.free();
+	WorkspaceHandle ws = qbed_actions_test::@open_actions_ws(
+		&app,
+		path: "sample.c3",
+		text: "int a = 1;  \nint b = a;\nint c = a;\n"
+	);
+
+	// Trim trailing whitespace cleans line 1.
+	ws.@update(&app ; cx, w) {
+		w.trim_trailing_whitespace(cx);
+	};
+	app.step();
+	kit::Editor* ed = ws.get(&app)!!.active_editor().get(&app)!!;
+	@pool() {
+		test::eq(ed.text(tmem), "int a = 1;\nint b = a;\nint c = a;\n");
+	};
+
+	// Toggle line comment comments and then uncomments line 1.
+	ws.@update(&app ; cx, w) {
+		w.toggle_comment(cx);
+	};
+	app.step();
+	@pool() {
+		test::eq(ed.text(tmem), "// int a = 1;\nint b = a;\nint c = a;\n");
+	};
+	ws.@update(&app ; cx, w) {
+		w.toggle_comment(cx);
+	};
+	app.step();
+	@pool() {
+		test::eq(ed.text(tmem), "int a = 1;\nint b = a;\nint c = a;\n");
+	};
+
+	// Move line 1 down, then back up.
+	ws.@update(&app ; cx, w) {
+		w.move_lines(cx, 1);
+	};
+	app.step();
+	@pool() {
+		test::eq(ed.text(tmem), "int b = a;\nint a = 1;\nint c = a;\n");
+	};
+	ws.@update(&app ; cx, w) {
+		w.move_lines(cx, -1);
+	};
+	app.step();
+	@pool() {
+		test::eq(ed.text(tmem), "int a = 1;\nint b = a;\nint c = a;\n");
+	};
+
+	// Duplicate line 1, then undo it.
+	ws.@update(&app ; cx, w) {
+		w.duplicate_line(cx);
+	};
+	app.step();
+	@pool() {
+		test::eq(ed.text(tmem), "int a = 1;\nint a = 1;\nint b = a;\nint c = a;\n");
+	};
+	app.press("primary+z");
+	@pool() {
+		test::eq(ed.text(tmem), "int a = 1;\nint b = a;\nint c = a;\n");
+	};
+
+	// Indent inserts a tab (default insert_spaces == false), then outdent removes it.
+	ws.@update(&app ; cx, w) {
+		w.indent_lines(cx, outdent: false);
+	};
+	app.step();
+	@pool() {
+		test::eq(ed.text(tmem), "\tint a = 1;\nint b = a;\nint c = a;\n");
+	};
+	ws.@update(&app ; cx, w) {
+		w.indent_lines(cx, outdent: true);
+	};
+	app.step();
+	@pool() {
+		test::eq(ed.text(tmem), "int a = 1;\nint b = a;\nint c = a;\n");
+	};
+
+	// Select Next Occurrence selects "int" on line 1, then adds a second selection on line 2.
+	ed.select(1, 1);
+	ws.@update(&app ; cx, w) {
+		w.select_next_occurrence(cx);
+		w.select_next_occurrence(cx);
+	};
+	app.step();
+	test::eq(ed.selections.len(), 2);
+
+	// Zoom in and reset update font_size live.
+	ws.@update(&app ; cx, w) {
+		w.zoom_editor(cx, 2f);
+	};
+	app.step();
+	test::eq_approx(ed.font_size, qbed::EDITOR_FONT_SIZE + 2f, places: 2);
+	ws.@update(&app ; cx, w) {
+		w.reset_zoom(cx);
+	};
+	app.step();
+	test::eq_approx(ed.font_size, qbed::EDITOR_FONT_SIZE, places: 2);
+}
+
+fn void editor_settings_json_session_persistence_and_multi_file_cli_work() {
+	@pool() {
+		path::Path root = path::temp_directory(tmem)!!.tappend("qbed_step10_settings_session")!!;
+		if (path::exists(root)) (void)path::rmtree(root);
+		path::Path cfg = root.tappend("cfg")!!;
+		path::mkdir(cfg, recursive: true)!!;
+		defer (void)path::rmtree(root);
+
+		path::Path f1 = root.tappend("one.c3")!!;
+		path::Path f2 = root.tappend("two.c3")!!;
+		file::save(f1, "module one;\nint first = 1;\n")!!;
+		file::save(f2, "module two;\nint second = 2;\n")!!;
+
+		// Multi-file CLI target captures directory + first file + extra_paths.
+		qbed::StartupTarget target = qbed::load_startup_target(
+			tmem,
+			{ "qbed", (String)root, (String)f1, (String)f2 }
+		)!!;
+		test::@check(target.root_dir.len > 0);
+		test::@check(target.path.ends_with("one.c3"));
+		test::eq(target.extra_paths.len(), 1);
+		test::@check(target.extra_paths[0].ends_with("two.c3"));
+
+		// settings.json loads cleanly with JSONC comments and validates bad keys without crashing.
+		path::Path settings_path = cfg.tappend("settings.json")!!;
+		file::save(
+			settings_path,
+			`{
+			  // custom editor settings
+			  "font_size": 15,
+			  "tab_width": 2,
+			  "insert_spaces": true,
+			  "wrap": false,
+			  "show_whitespace": "tabs",
+			  "format_on_save": true,
+			  "max_file_mb": 20,
+			}`
+		)!!;
+
+		App app;
+		defer app.free();
+		WorkspaceHandle ws = qbed_actions_test::@open_actions_ws(
+			&app,
+			path: (String)f1,
+			text: "module one;\nint first = 1;\n",
+			root_dir: (String)root,
+			config_dir: (String)cfg
+		);
+		qbed::Workspace* w = ws.get(&app)!!;
+		kit::Editor* ed = w.active_editor().get(&app)!!;
+		test::eq_approx(ed.font_size, 15f, places: 2);
+		test::eq(ed.tab_width, 2);
+		test::@check(!ed.wrap);
+		test::eq(w.settings.editor.show_whitespace, qbed::WhitespaceMode.TABS);
+		test::@check(w.settings.editor.insert_spaces);
+		test::@check(w.settings.editor.format_on_save);
+
+		// Open second file, move caret, and round-trip session.json.
+		ws.@update(&app ; cx, wk) {
+			test::@check(wk.open_file(cx, (String)f2));
+		};
+		app.step();
+		ws.get(&app)!!.active_editor().@change(&app ; kit::Editor* e2) {
+			e2.select(12, 12);
+		};
+		app.step();
+
+		path::Path sess_path = cfg.tappend("session.json")!!;
+		test::@check(qbed::save_workspace_session(ws.get(&app)!!, &app, (String)sess_path));
+
+		qbed::SessionData loaded;
+		loaded.init();
+		defer loaded.free();
+		test::@check(qbed::load_session_file(&loaded, (String)sess_path));
+		test::eq(loaded.root_dir, (String)root);
+		test::eq(loaded.active_path, (String)f2);
+		test::eq(loaded.tabs.len(), 2);
+		test::eq(loaded.tabs[1].caret, 12);
+	};
+}

@@ -88,6 +88,7 @@ struct Workspace {
 	ProjectSearchState search;
 	bool settings_open;
 	usz settings_tab;
+	entity::Handle{kit::TextField} settings_keymap_filter;
 	Scroll settings_scroll;
 	Scroll settings_keymap_scroll;
 	bool watch_settings;
@@ -146,6 +147,8 @@ fn entity::Handle{Workspace} create_workspace(
 	search_tf.look_of = &inline_field_look;
 	kit::TextField fs_tf = kit::text_field(placeholder: "path/to/file.c3", width: 180);
 	fs_tf.look_of = &inline_field_look;
+	kit::TextField km_filter_tf = kit::text_field(placeholder: "Filter key bindings…", width: 260);
+	km_filter_tf.look_of = &inline_field_look;
 
 	kit::MenuBar menu = kit::menu_bar();
 	menu.look_of = &workspace_menu_look;
@@ -164,6 +167,7 @@ fn entity::Handle{Workspace} create_workspace(
 		.replace_input = entity::create(app, replace_tf),
 		.goto_input = entity::create(app, goto_tf),
 		.search = { .input = entity::create(app, search_tf) },
+		.settings_keymap_filter = entity::create(app, km_filter_tf),
 		.watch_settings = watch_settings,
 		.watch_workspace = watch_workspace,
 		.fs = { .input = entity::create(app, fs_tf) },
@@ -190,6 +194,7 @@ fn entity::Handle{Workspace} create_workspace(
 			warnings.free();
 		}
 		(void)ws.settings.reload(&warnings);
+		ws.wrap = ws.settings.editor.wrap;
 		report_settings_warnings(&ws, &warnings);
 		if (warnings.len() && ws.status.len) replace_string(&ws.startup_settings_warning, ws.status);
 	}
@@ -376,6 +381,30 @@ fn bool Workspace.open_file(&self, Cx* cx, String path) {
 			self.set_status("");
 			cx.focus(self.tabs[existing].editor);
 			return true;
+		}
+		long max_bytes = (self.settings ? self.settings.editor.max_file_mb : DEFAULT_MAX_FILE_MB) << 20;
+		if (try fsize = file::get_size(target)) {
+			if (fsize > max_bytes) {
+				logging::warn("refusing to open large file %s (%d bytes)", target, fsize);
+				self.append_output(string::tformat("refused large file %s (%d bytes)", target, fsize));
+				self.set_status(
+					string::tformat(
+						"File %s exceeds %d MiB limit",
+						file_name(target),
+						self.settings ? self.settings.editor.max_file_mb : DEFAULT_MAX_FILE_MB
+					),
+					is_error: true
+				);
+				self.toaster.show(
+					cx,
+					{
+						.title = "File too large to open",
+						.description = string::tformat("%s (limit %d MiB)", file_name(target), max_bytes >> 20),
+						.kind = WARNING,
+					}
+				);
+				return false;
+			}
 		}
 		char[]? data = file::load_temp(target);
 		if (catch err = data) {
@@ -682,6 +711,10 @@ fn void Workspace.edit(&self, Cx* cx, kit::TextAction action) {
 		forward_edit_to_text_field(self.fs.input, cx, action);
 		return;
 	}
+	if (self.settings_open && cx.focused(self.settings_keymap_filter)) {
+		forward_edit_to_text_field(self.settings_keymap_filter, cx, action);
+		return;
+	}
 	if (self.goto_open && cx.focused(self.goto_input)) {
 		forward_edit_to_text_field(self.goto_input, cx, action);
 		return;
@@ -883,6 +916,14 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case COPY: self.edit(cx, kit::TextAction.COPY);
 		case PASTE: self.edit(cx, kit::TextAction.PASTE);
 		case SELECT_ALL: self.edit(cx, kit::TextAction.SELECT_ALL);
+		case TOGGLE_COMMENT: self.toggle_comment(cx);
+		case MOVE_LINE_UP: self.move_lines(cx, -1);
+		case MOVE_LINE_DOWN: self.move_lines(cx, 1);
+		case DUPLICATE_LINE: self.duplicate_line(cx);
+		case SELECT_NEXT_OCCURRENCE: self.select_next_occurrence(cx);
+		case INDENT_LINES: self.indent_lines(cx, outdent: false);
+		case OUTDENT_LINES: self.indent_lines(cx, outdent: true);
+		case TRIM_TRAILING_WHITESPACE: self.trim_trailing_whitespace(cx);
 		case FIND: self.open_find(cx);
 		case REPLACE: self.open_replace(cx);
 		case FIND_NEXT: self.find_next(cx);
@@ -902,10 +943,15 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 		case TOGGLE_OUTPUT: self.toggle_output(cx);
 		case RESET_LAYOUT: self.reset_layout(cx);
 		case TOGGLE_WRAP: self.toggle_wrap(cx);
+		case TOGGLE_WHITESPACE: self.cycle_whitespace(cx);
+		case ZOOM_IN: self.zoom_editor(cx, 1f);
+		case ZOOM_OUT: self.zoom_editor(cx, -1f);
+		case ZOOM_RESET: self.reset_zoom(cx);
 		case DARK_THEME: self.use_dark_theme(cx);
 		case LIGHT_THEME: self.use_light_theme(cx);
 		case FOLLOW_SYSTEM_THEME: self.follow_system_theme(cx);
 		case OPEN_SETTINGS: self.open_settings(cx);
+		case OPEN_SETTINGS_FILE: self.open_settings_file(cx, SETTINGS_FILE_NAME);
 		case OPEN_THEMES: self.open_settings_file(cx, THEMES_FILE_NAME);
 		case OPEN_KEYMAP: self.open_settings_file(cx, KEYMAP_FILE_NAME);
 		case RELOAD_SETTINGS: self.reload_settings(cx, from_watcher: false);
@@ -915,6 +961,7 @@ fn void Workspace.run_command(&self, Cx* cx, CommandId id) {
 <* Toggle line wrapping across open editors and for newly opened tabs. *>
 fn void Workspace.toggle_wrap(&self, Cx* cx) {
 	self.wrap = !self.wrap;
+	if (self.settings) self.settings.editor.wrap = self.wrap;
 	foreach (&tab : self.tabs) {
 		tab.editor.@change(cx ; kit::Editor* e) {
 			e.wrap = self.wrap;
@@ -967,6 +1014,7 @@ fn void Workspace.reload_settings(&self, Cx* cx, bool from_watcher = false) {
 	}
 
 	bool ok = self.settings.reload(&warnings);
+	self.wrap = self.settings.editor.wrap;
 	apply_loaded_themes(self, cx);
 	foreach (&tab : self.tabs) {
 		tab.editor.@change(cx ; kit::Editor* ed) {
@@ -1024,8 +1072,14 @@ fn void Workspace.open_settings_file(&self, Cx* cx, String file_name) {
 			}
 			dir = default_dir;
 		}
-		String defaults = file_name == THEMES_FILE_NAME ? format_default_themes_json(tmem, self.settings.theme_preset)
-			: format_default_keymap_json(tmem);
+		String defaults;
+		if (file_name == SETTINGS_FILE_NAME) {
+			defaults = format_default_settings_json(tmem, &self.settings.editor);
+		} else if (file_name == THEMES_FILE_NAME) {
+			defaults = format_default_themes_json(tmem, self.settings.theme_preset);
+		} else {
+			defaults = format_default_keymap_json(tmem);
+		}
 		String? target = ensure_settings_file(tmem, dir, file_name, defaults);
 		if (catch err = target) {
 			logging::error("cannot create %s: %s", file_name, err);
@@ -1667,7 +1721,9 @@ fn void report_settings_warnings(Workspace* self, List{String}* warnings) @priva
 }
 
 fn bool is_settings_file_name(String name) @private {
-	return name.compare_to_ignore_case(THEMES_FILE_NAME) == 0 || name.compare_to_ignore_case(KEYMAP_FILE_NAME) == 0;
+	return name.compare_to_ignore_case(
+		SETTINGS_FILE_NAME
+	) == 0 || name.compare_to_ignore_case(THEMES_FILE_NAME) == 0 || name.compare_to_ignore_case(KEYMAP_FILE_NAME) == 0;
 }
 
 fn bool is_watched_settings_change(FileChange change) @private {
@@ -1681,6 +1737,9 @@ fn bool is_active_settings_file(Workspace* self, String saved_path) @private {
 	if (!self.settings || !self.settings.config_dir.len || !saved_path.len) return false;
 	@pool() {
 		String saved_key = canonical_file_key(tmem, saved_path);
+		if (try sp = settings_file_path(tmem, SETTINGS_FILE_NAME, self.settings.config_dir)) {
+			if (canonical_file_key(tmem, sp) == saved_key) return true;
+		}
 		if (try tp = settings_file_path(tmem, THEMES_FILE_NAME, self.settings.config_dir)) {
 			if (canonical_file_key(tmem, tp) == saved_key) return true;
 		}
@@ -1754,6 +1813,7 @@ fn MenuItem[] build_menu_group(
 				checked = output_panel >= 0 && dock.showing(output_panel);
 				if (output_panel >= 0) on = cx.handler(self.dock, &kit::Dock.toggle, output_panel);
 			case TOGGLE_WRAP: checked = self.wrap;
+			case TOGGLE_WHITESPACE: checked = self.settings && self.settings.editor.show_whitespace != NONE;
 			case DARK_THEME: checked = !self.follows_system_theme && t.dark;
 			case LIGHT_THEME: checked = !self.follows_system_theme && !t.dark;
 			case FOLLOW_SYSTEM_THEME: checked = self.follows_system_theme;
@@ -2068,6 +2128,21 @@ fn void render_status_bar(
 					{ .color = t.muted, .font_size = t.font_size.sm, .nowrap = true }
 				);
 			}
+			if (self.settings) {
+				kit::@tooltip(cx, "Cycle Show Whitespace") {
+					cx.@div(pill, cx.on_click(&Workspace.cycle_whitespace)) {
+						cx.textf(
+							"WS: %s",
+							self.settings.editor.show_whitespace.label,
+							style: {
+								.color = self.settings.editor.show_whitespace != NONE ? t.primary : t.muted,
+								.font_size = t.font_size.sm,
+								.nowrap = true,
+							}
+						);
+					};
+				};
+			}
 			cx.@div(pill, cx.on_click(&Workspace.toggle_wrap)) {
 				cx.text(
 					self.wrap ? "Wrap" : "No Wrap",
@@ -2173,6 +2248,7 @@ fn void workspace_editor_highlight(void* data, Theme* theme, sz row, String line
 		syntax::SyntaxPalette palette = state.settings ? state.settings.syntax_palette(theme) : syntax_palette(theme);
 		state.tree.highlight_line(state.engine, &state.buffer.text, row, &palette, runs);
 	}
+	overlay_whitespace_runs(state.settings, theme, line, runs);
 	overlay_find_runs(state.find, theme, line, runs);
 	overlay_diagnostic_runs(&state.diagnostics, theme, row, line, runs);
 }
